@@ -210,6 +210,108 @@ about 16 ns per allocation/free pair, compared with about 25 ns when
 looking up the heap on every allocation. The benchmark keeps objects on
 one thread. Raw results are under `target/upstream-refresh-076/`.
 
+### Worker exit, remote free and heap contention p99 — 2026-11-28
+
+Two stable Rust 1.100.0 release builds compared the same dev3 pins in
+Linux arm64 Docker. Each series ran original/current/current/original
+in one container. Four warmed epochs per run recorded individual
+wall-clock latencies. The container exposed 16 virtual CPUs despite the
+requested six-CPU set. Both follow-up series used explicit per-thread
+affinity on vCPUs 0–3, with each short-lived worker inheriting its lane's
+affinity.
+
+- Worker churn used four concurrent lanes sharing one heap. Each short-lived
+  worker allocated and freed 64 blocks. Exit-to-join starts immediately
+  before the worker returns and includes allocator TLS teardown and join
+  wakeup. Spawn-to-join also includes worker startup and its allocation work.
+- Two producer/consumer pairs passed batches of 256 live 64-byte blocks
+  across threads. Consumer free time covers the batch after receipt.
+  Round-trip time includes allocation, handoff and acknowledgement.
+- One or four readers repeatedly called `Heap::visit_blocks(false)` on
+  the same prepopulated heap. Each operation measures the whole area walk,
+  including acquisition and release of the shared heap lock.
+
+The table gives the range of per-run p99 values in µs across the two
+explicit-affinity series, with four runs per pin.
+
+| Timed operation | Samples per run | `5424c54c` p99 | `a34616d3` p99 |
+| --- | ---: | ---: | ---: |
+| Worker exit to join | 6,144 | 112.46–144.58 | 128.71–150.33 |
+| Worker spawn to join | 6,144 | 158.13–181.04 | 155.54–225.13 |
+| Consumer free of 256 blocks | 8,192 | 3.58–5.58 | 4.13–5.46 |
+| Producer-to-consumer round trip | 8,192 | 31.29–35.83 | 32.17–35.38 |
+| One visitor | 16,384 | 0.166–0.167 | 0.167–0.208 |
+| Four concurrent visitors | 65,536 | 18.50–19.29 | 20.33–20.96 |
+
+The four-visitor case passed the 5% p99 drift check in both
+explicit-affinity series. The per-series increases were 7.0% and 10.8%.
+Pooling the samples per pin gives 19.00 to 20.71 µs (+9.0%). The other
+cases exceeded the p99 drift threshold and the table retains their
+observed ranges. The test measures the full visit, so attributing the
+increase to lock wait or protected traversal requires separate timings.
+Raw samples, source, binary hashes and drift summaries are under
+`target/worker-p99-076/`.
+
+### Heap lock timing breakdown — 2026-11-28
+
+Two follow-up ABBA series kept the four CPU-pinned area readers. Temporary
+native builds measured the interval up to lock acquisition, the protected
+walk, and release with an AArch64 counter at 24 MHz (41.7 ns per tick).
+One in sixteen visits was selected, with 16,435 samples per build run.
+Each run alternated sampling epochs with uninstrumented epochs. The
+overall p99 changed by -3.5% to +4.1% between those modes across the eight
+runs. No production source was instrumented.
+
+| Native interval | First series p99, original → current (µs) | Repeat p99, original → current (µs) |
+| --- | ---: | ---: |
+| Acquire the heap lock | 17.250 → 17.792 | 16.167 → 17.958 |
+| Traverse while holding the lock | 0.542 → 0.667 | 0.542 → 0.667 |
+| Release the lock | 4.167 → 4.042 | 3.875 → 4.167 |
+
+Per-run protected-walk p99s agreed in both series. One first-series
+half-run comparison exceeded 5% drift. The repeat passed all protected-walk
+drift checks and showed a 125 ns increase, or three counter ticks. Its
+mixed-mode whole-call p99 passed the drift check at 19.50 to 21.92 µs.
+The uninstrumented epochs and the acquisition and release intervals
+exceeded the 5% drift gate. Acquisition accounted for 79–85% of the
+mean native time among the slowest 1% of visits across both pins and
+series. Those shares use the same calls for all components. The marginal
+p99s describe their own distributions, so they cannot be added or
+subtracted to apportion the change in whole-call p99.
+
+The current area walk obtains a page reference before the callback even
+when block visitation is disabled. Source, samples and drift summaries
+are under `target/heap-lock-attribution-076/`.
+
+### Area-only page lookup experiment — 2026-11-28
+
+The candidate changes one line in `mi_heap_visit_page` at `a34616d3`.
+It passes a null page to `mi_page_ref` during area-only walks, skipping the
+page map lookup. Block walks still capture the reference before invoking
+the callback and validate it before accessing blocks. The separate
+OS page-list traversal still validates its next-page references.
+
+Both builds passed Linux arm64 Docker checks for matching area callbacks
+in both modes, all 192 live blocks, early stop, and allocation and free
+inside an area callback. The checks also passed with arena allocation
+disabled.
+
+- With four concurrent readers, both ABBA series put held-walk p99 at
+  0.667 → 0.625 µs. The change was one 41.7 ns counter tick, and
+  within-run drift was 6.3% and 6.7%, above the 5% gate.
+- Uninstrumented whole-walk p99 reached 21.42 → 20.83 µs in the second
+  series, which passed the drift gate. The first series exceeded the gate.
+- A CPU-pinned single-reader control timed 256 full calls per batch.
+  Median time per area-only call changed from 131.02 to 129.72 ns and
+  from 130.53 to 125.16 ns. Both series passed the median drift gate.
+  The block-walk control also moved by 1.4% in the passing series, so
+  the small area-only differences include build and run variation.
+
+The candidate has a repeatable small area-only timing improvement in
+the batch control. The concurrent measurements leave its contribution
+to the earlier 125 ns held-walk p99 increase unresolved. The isolated
+patch, correctness checks, and data are under `target/page-ref-076/`.
+
 ### Workloads to measure next
 
 1. Compare usable-capacity reallocations for in-place shrink and moved
