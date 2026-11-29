@@ -10,7 +10,7 @@ High-performance [mimalloc](https://github.com/microsoft/mimalloc) V3 global all
 
 ## Overview
 
-`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.2 development snapshot, commit `a34616d3`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
+`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.2 development snapshot, commit `a7fd4512`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
 
 Release notes for all three crates are maintained in [CHANGELOG.md](CHANGELOG.md).
 
@@ -105,6 +105,8 @@ slice. `stats_print_into()` reuses a byte vector up to its current capacity.
 
 For polling process metrics such as RSS, committed memory and page faults,
 `MiMalloc::process_info()` returns those fields directly as a Rust struct.
+On Linux it reads current RSS from `/proc/self/statm` when available, and
+on macOS the commit fields report the physical footprint when available.
 
 ```rust
 use rustfs_mimalloc::MiMalloc;
@@ -176,13 +178,15 @@ for small allocations with a larger alignment.
 
 ### Upstream APIs and migration
 
-The submodule pins dev3 commit `a34616d3`, a v3.7.2 development snapshot after
+The submodule pins dev3 commit `a7fd4512`, a v3.7.2 development snapshot after
 official release v3.7.1. Its numeric C version is **30702**. This update
 includes thread-heap teardown fixes, collection from threads without a heap
 context, and more consistent heap statistics during teardown and merging.
 It also lets heap visitor callbacks allocate and free under the documented
 concurrency and lifetime constraints.
-[Pinned source](https://github.com/microsoft/mimalloc/commit/a34616d31a8fd3f15e8f8ba03774a99549493ca8)
+The latest dev3 changes improve native aligned-allocation inlining, update
+OS memory reclamation, and extend the macOS `override` path to typed malloc.
+[Pinned source](https://github.com/microsoft/mimalloc/commit/a7fd45125a1eb5da1dfe18b7a67f0d86c9bc55e2)
 
 Use `MiMalloc::malloc_with_usable_size`, `zalloc_with_usable_size` or
 `realloc_aligned_with_usable_size` when a buffer needs its usable capacity
@@ -438,7 +442,7 @@ let heap = heap::Heap::new_in_arena(arena).expect("failed to create heap");
 
 | Aspect | `rustfs-mimalloc` | `mimalloc` crate |
 |--------|-------------------|-------------------|
-| mimalloc version | V3 only (v3.7.2 development, `a34616d3`) | V2/V3 (configurable) |
+| mimalloc version | V3 only (v3.7.2 development, `a7fd4512`) | V2/V3 (configurable) |
 | Alignment | Layout-aware native dispatch | Conditional |
 | TLS model | Configurable | Forced `initial-exec` |
 | Stats API | JSON + text + struct | JSON only |

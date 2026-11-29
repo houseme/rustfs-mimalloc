@@ -3,7 +3,8 @@
 The remote project base `d927f57` carries 0.7.5 and one Unreleased section.
 The workspace, inherited requirements, lockfile and current installation
 examples now use 0.7.6. The pending notes are in a single 0.7.6 section.
-The follow-up moved the native pin from `5424c54c` to `a34616d3`.
+The follow-ups moved the native pin from `5424c54c` through `a34616d3`
+to `a7fd4512`.
 The source and PR comparison is recorded in [UPSTREAM_REVIEW.md](UPSTREAM_REVIEW.md).
 
 ## Official Rust API synchronization
@@ -311,6 +312,34 @@ The candidate has a repeatable small area-only timing improvement in
 the batch control. The concurrent measurements leave its contribution
 to the earlier 125 ns held-walk p99 increase unresolved. The isolated
 patch, correctness checks, and data are under `target/page-ref-076/`.
+
+### Alignment and process accounting refresh — 2026-11-29
+
+Release builds compared `a34616d3` with `a7fd4512` in ABBA order on
+macOS arm64 and Linux arm64 Docker. The allocation cases allocated and
+freed a 128-byte block through Rust's `GlobalAlloc` with alignment 8 or
+64. The process measurement reused a fixture with 224 live allocations
+and a 64 KiB buffer for `stats_json_into()`.
+
+On macOS the 64-byte aligned case moved from 4.22 to 3.66 ns per
+allocation/free pair (-13.4%). The alignment-8 control was 3.69 to
+3.68 ns. Both passed the 5% drift gate. The fixed-buffer JSON call
+went from 19.98 to 19.45 µs. The macOS process-info measurement
+exceeded the drift gate.
+
+Across the Linux runs, `process_info()` per-run CPU medians moved from
+0.179–0.198 µs to 1.065–1.092 µs. The new implementation opens, reads
+and closes `/proc/self/statm` to obtain current RSS. Linux comparisons
+exceeded the 5% drift gate in both series, so these are observed
+ranges. Process and heap JSON also collect process information.
+For high-frequency monitoring, measure sampling cadence and reuse a
+single process snapshot across metrics consumers. Benchmark allocator
+performance separately from process accounting.
+
+The native heap visitor was unchanged in this update. The earlier
+area-only lookup experiment remains a follow-up and still needs a
+repeatable concurrent tail-latency result. Raw results are under
+`target/upstream-refresh-076-nov29/`.
 
 ### Workloads to measure next
 

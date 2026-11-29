@@ -16,13 +16,19 @@ pub fn set_current_thread_in_threadpool() {
 }
 
 /// Process memory information returned by [`MiMalloc::process_info`].
+///
+/// Memory sizes are in bytes. The peak values are at least the corresponding
+/// current values in each snapshot.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProcessInfo {
     pub elapsed_msecs: usize,
     pub user_msecs: usize,
     pub system_msecs: usize,
+    /// Resident set size. Linux reads `/proc/self/statm` when available.
     pub current_rss: usize,
     pub peak_rss: usize,
+    /// Process memory charge. macOS uses the physical footprint when available.
+    /// Linux estimates the value from memory committed by mimalloc.
     pub current_commit: usize,
     pub peak_commit: usize,
     pub page_faults: usize,
@@ -386,7 +392,9 @@ impl MiMalloc {
         }
     }
 
-    /// Process memory information.
+    /// Collect process memory information, including OS statistics when available.
+    ///
+    /// On Linux, the call opens and reads `/proc/self/statm` to obtain current RSS.
     pub fn process_info() -> ProcessInfo {
         let mut info = ProcessInfo::default();
         unsafe {
@@ -834,9 +842,10 @@ mod tests {
     }
 
     #[test]
-    fn process_info_smoke() {
+    fn process_info_peaks_cover_current_values() {
         let info = MiMalloc::process_info();
-        let _ = info;
+        assert!(info.peak_rss >= info.current_rss);
+        assert!(info.peak_commit >= info.current_commit);
     }
 
     #[test]

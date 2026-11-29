@@ -1,6 +1,6 @@
 //! Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3.
 //!
-//! Pinned to upstream dev3 commit `a34616d3` (C version 30702).
+//! Pinned to upstream dev3 commit `a7fd4512` (C version 30702).
 //!
 //! For a safe wrapper, use the `rustfs-mimalloc` crate.
 //!

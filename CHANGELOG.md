@@ -28,9 +28,13 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
-- Pin mimalloc dev3 to `a34616d3` (C version 30702). Sync the heap
-  visitor contracts for allocation and free inside callbacks, and document
-  the null visitor return for thread-heap walks.
+- Pin mimalloc dev3 to `a7fd4512` (C version 30702) for aligned-allocation
+  inlining, OS memory reclamation updates, and typed malloc interposition
+  for macOS override builds.
+- Report Linux current RSS from procfs and macOS commit as the physical
+  footprint when available. Each reported peak covers its current value.
+- Sync the heap visitor contracts for allocation and free inside callbacks,
+  and document the null visitor return for thread-heap walks.
 - Copy fitting native statistics JSON fragments in bulk. Keep the existing
   buffer-growth and truncation behavior.
 - Return usable capacity directly from native reallocation for blocks
@@ -52,7 +56,7 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 - Compare the official `main3/contrib/rust` implementation and exercise
   Rust collections, fitting layouts, zeroed growth, and native statistics
   linkage. Validate the additional secure levels independently.
-- Audit the public C headers and official Rust surface at `a34616d3`.
+- Audit the public C headers and official Rust surface at `a7fd4512`.
   Exercise visitor allocation and free in both heap and thread-heap walks,
   and usable-capacity reallocation with ordinary and offset pointers.
 

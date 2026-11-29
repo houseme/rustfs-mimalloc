@@ -1,3 +1,51 @@
+# 0.7.6 process statistics and allocation refresh — 2026-11-29
+
+`git pull --ff-only` confirmed project base `d3030fd`. Microsoft
+`main3` remains at `bc44251a` for the v3.7.1 release. This update pins
+`a7fd4512`, seven dev3 commits after `a34616d3`, with C version 30702.
+[Upstream comparison](https://github.com/microsoft/mimalloc/compare/a34616d31a8fd3f15e8f8ba03774a99549493ca8...a7fd45125a1eb5da1dfe18b7a67f0d86c9bc55e2),
+[official Rust source](https://github.com/microsoft/mimalloc/tree/bc44251a1198409399bca17e319914795e8903d1/contrib/rust)
+
+The merged-PR query from November 26 still returns #1523 and #1524,
+both included in the prior pin. The seven new commits landed directly
+on dev3. The inlining change references #1527, which was open at the
+time of review. The exit diagnostic change references #1528, which
+was closed without merging.
+[PR #1523](https://github.com/microsoft/mimalloc/pull/1523),
+[PR #1524](https://github.com/microsoft/mimalloc/pull/1524),
+[PR #1527](https://github.com/microsoft/mimalloc/pull/1527),
+[PR #1528](https://github.com/microsoft/mimalloc/pull/1528)
+
+- The aligned allocation changes inline more of the native fast path
+  and explicitly emit external inline definitions for MSVC and C++.
+- macOS override builds interpose typed allocation entry points on
+  supported SDKs. These are internal redirects to existing allocation
+  operations and do not add public mimalloc functions.
+- Linux now reads current RSS from procfs. macOS uses the physical
+  footprint for the commit fields when supported. The native code
+  raises each peak to its corresponding current value if needed.
+- Unix memory reclamation uses the platform's supported advice, and
+  macOS adjusts reusable-page accounting.
+
+The four public headers and upstream `contrib/rust` files have no diff
+in this range. The sys API remains at 175 functions and 46 option IDs.
+The ABI projection covers 166 signatures, nine callbacks and three
+layouts. Rust documents the revised memory counters on the existing
+`ProcessInfo` API and checks the peak/current invariants.
+
+The area-only page reference code is unchanged by the new pin. The
+one-line experiment remains isolated because concurrent held-walk
+results exceeded the drift threshold.
+
+macOS default and all-feature release tests, the typed override
+calloc/realloc/aligned_alloc/free probe, and Linux Docker allocator and
+sys integration tests in both feature configurations passed. Clippy,
+API and ABI checks, release consistency, and offline sys crate archive
+verification passed. The [performance review](REVIEW_0.7.6.md) records the
+aligned allocation control and the Linux procfs cost with its drift limits.
+
+---
+
 # 0.7.6 visitor and API refresh — 2026-11-28
 
 `git pull --ff-only` confirmed project base `6d34085`. Microsoft
