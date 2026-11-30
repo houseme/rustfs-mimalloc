@@ -44,13 +44,12 @@ fn bench_aligned_alloc(c: &mut Criterion) {
     let mut group = c.benchmark_group("aligned_alloc");
     for align in [8, 64, 256, 1024, 4096] {
         group.bench_with_input(BenchmarkId::new("mimalloc", align), &align, |b, &align| {
-            b.iter(|| {
-                let layout = std::alloc::Layout::from_size_align(128, align).unwrap();
-                unsafe {
-                    let ptr = std::alloc::alloc(layout);
-                    std::hint::black_box(ptr);
-                    std::alloc::dealloc(ptr, layout);
-                }
+            let layout = Layout::from_size_align(128, align).unwrap();
+            b.iter(|| unsafe {
+                let ptr = std::alloc::alloc(layout);
+                assert!(!ptr.is_null());
+                std::hint::black_box(ptr);
+                std::alloc::dealloc(ptr, layout);
             });
         });
     }

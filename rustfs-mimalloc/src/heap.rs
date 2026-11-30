@@ -329,6 +329,9 @@ impl Heap {
     }
 
     /// Create a heap that allocates exclusively from the given arena.
+    ///
+    /// Aligned allocations can use this arena even above the native page
+    /// alignment. The arena must have room for the block and its alignment.
     pub fn new_in_arena(arena_id: ArenaId) -> Option<Self> {
         NonNull::new(unsafe { rustfs_mimalloc_sys::mi_heap_new_in_arena(arena_id.0) })
             .map(Self::owned)
@@ -1793,6 +1796,30 @@ mod tests {
     fn arena_min_values_are_sane() {
         let a = arena_min_alignment();
         assert!(a > 0 && a.is_power_of_two());
+    }
+
+    #[test]
+    fn exclusive_arena_supports_large_alignment() {
+        let arena = reserve_os_memory(64 * 1024 * 1024, false, false, true).unwrap();
+        let heap = Heap::new_in_arena(arena).unwrap();
+
+        for alignment in [1024 * 1024, 4 * 1024 * 1024] {
+            for _ in 0..16 {
+                unsafe {
+                    let ptr = heap.zalloc_aligned(100, alignment);
+                    assert!(!ptr.is_null() && arena.contains(ptr));
+                    assert_eq!(ptr.addr() % alignment, 0);
+                    assert_eq!(core::slice::from_raw_parts(ptr, 100), &[0; 100]);
+                    ptr.write_bytes(0xA5, 100);
+
+                    let grown = heap.realloc_aligned(ptr, 2 * 1024 * 1024, alignment);
+                    assert!(!grown.is_null() && arena.contains(grown));
+                    assert_eq!(grown.addr() % alignment, 0);
+                    assert_eq!(core::slice::from_raw_parts(grown, 100), &[0xA5; 100]);
+                    rustfs_mimalloc_sys::mi_free(grown.cast());
+                }
+            }
+        }
     }
 
     #[test]

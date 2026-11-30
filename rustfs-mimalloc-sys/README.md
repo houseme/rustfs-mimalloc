@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/rustfs-mimalloc-sys/badge.svg)](https://docs.rs/rustfs-mimalloc-sys)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE)
 
-Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `a7fd4512` (C version 30702).
+Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `317e1514` (C version 30702).
 
 For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/rustfs-mimalloc).
 
@@ -76,7 +76,8 @@ This crate vendors the mimalloc V3 C source and compiles it via the `cc` crate. 
 
 - Static mimalloc linking; platform system libraries are linked as needed
 - Platform-specific flags handled automatically (Windows libs, musl compat, TLS model)
-- `links = "mimalloc"` — exports `DEP_MIMALLOC_INCLUDE` for downstream C/C++ crates
+- `links = "mimalloc"` — exports `DEP_MIMALLOC_INCLUDE` and
+  `DEP_MIMALLOC_INCLUDE_DIR` for downstream C/C++ crates
 - V3 small allocation/free APIs, including `mi_wmalloc_small`,
   `mi_wzalloc_small`, the thread-local heap word-size variants,
   `mi_free_small_nonnull`, and inline Rust mirrors for `mi_malloc_csize`,
@@ -212,7 +213,18 @@ Apache-2.0. The vendored mimalloc C library is MIT-licensed.
 Release notes are maintained in the shared
 [workspace changelog](https://github.com/houseme/rustfs-mimalloc/blob/main/CHANGELOG.md).
 
-## Native MTE and PAC controls
+## Native build controls
+
+On targets that require an atomics library, `MIMALLOC_ATOMIC_LIB` selects
+the library to link. The build falls back to `DEP_ATOMIC` and then to
+`atomic`. Set an empty value to use the toolchain's own atomics support.
+
+Windows applications that control the process-wide TLS slot budget can
+pass `-DMI_WIN_DIRECT_TLS=1` in target-specific `CFLAGS`. Both mimalloc
+TLS slots must have indices below 64 for the lifetime of the process.
+The default build handles expansion slots.
+
+### MTE and PAC
 
 Default Cargo builds leave upstream's experimental memory tagging (MTE) and
 pointer authentication (PAC) disabled. `mi_option_mte` and `MIMALLOC_MTE` do not

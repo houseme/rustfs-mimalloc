@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is the shared changelog for `rustfs-mimalloc-sys`, `rustfs-mimalloc`,
 and `rustfs-mimalloc-profiling`, which share one release version.
 
-## [0.7.6] - 2026-11-28
+## [0.7.6] - 2026-11-30
 
 ### Added
 
@@ -25,12 +25,19 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   `MI_SECURE=1` and `MI_SECURE=2`. The highest enabled level applies.
 - Bind upstream subprocess JSON and text statistics, per-heap
   subprocess statistics, heap-to-subprocess merge and bin-size lookup.
+- Export `DEP_MIMALLOC_INCLUDE_DIR` alongside `DEP_MIMALLOC_INCLUDE` for
+  downstream build scripts. Support `MIMALLOC_ATOMIC_LIB` on targets that
+  require a separate atomics library.
 
 ### Changed
 
-- Pin mimalloc dev3 to `a7fd4512` (C version 30702) for aligned-allocation
-  inlining, OS memory reclamation updates, and typed malloc interposition
-  for macOS override builds.
+- Pin mimalloc dev3 to `317e1514` (C version 30702). Inherit
+  large-alignment support in exclusive arenas and when direct OS allocation
+  is disabled, FreeBSD large-page detection, aligned-allocation inlining,
+  OS memory reclamation updates, and typed malloc interposition for macOS
+  override builds.
+- Keep layout construction outside the timed aligned-allocation benchmark
+  and check allocation success before freeing.
 - Report Linux current RSS from procfs and macOS commit as the physical
   footprint when available. Each reported peak covers its current value.
 - Sync the heap visitor contracts for allocation and free inside callbacks,
@@ -56,7 +63,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 - Compare the official `main3/contrib/rust` implementation and exercise
   Rust collections, fitting layouts, zeroed growth, and native statistics
   linkage. Validate the additional secure levels independently.
-- Audit the public C headers and official Rust surface at `a7fd4512`.
+- Audit the public C headers and official Rust surface at `317e1514`.
+  Verify that exclusive arenas retain 1 MiB and 4 MiB alignment across growth.
   Exercise visitor allocation and free in both heap and thread-heap walks,
   and usable-capacity reallocation with ordinary and offset pointers.
 

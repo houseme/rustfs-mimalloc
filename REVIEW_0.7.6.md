@@ -1,3 +1,73 @@
+# 0.7.6 arena and performance follow-up — 2026-11-30
+
+The native refresh to `317e1514` enables large alignments in exclusive
+arenas. The repeated 1 MiB and 4 MiB alignment test checks arena membership,
+zero initialization and preservation of data on growth. The aligned
+Criterion benchmark now constructs the layout before measurement and checks
+allocation success before handing the pointer to deallocation.
+[Upstream review](UPSTREAM_REVIEW.md)
+
+## Steady-state benchmark
+
+Stable Rust 1.100.1 release builds on macOS arm64 compared `a7fd4512`
+and `317e1514` in baseline/candidate/candidate/baseline order. Each run
+collected 12 warmed batches per case, with alternating case order. The
+allocation cases allocate and free one 128-byte block through Rust's
+`GlobalAlloc`; the JSON case reuses a 64 KiB output buffer with 224 live
+fixture allocations across seven sizes.
+
+| Operation | Thread CPU change | Wall-clock change | 5% drift check |
+| --- | ---: | ---: | --- |
+| Allocation and free, alignment 8 | +0.3% | +0.5% | Passed |
+| Allocation and free, alignment 64 | −0.2% | +0.5% | Passed |
+| Process info | −1.7% | −1.6% | Passed |
+| Process JSON into a caller buffer | +3.4% | +3.5% | Exceeded within-run limit |
+
+The stable cases show similar timings for these workloads. The JSON
+case reached 6.8% within-run drift, so the observed change does not
+establish a regression. The allocation cases reuse warm pages and
+leave fresh-page throughput and fragmented arena behavior unmeasured.
+
+## Optimization opportunities
+
+1. Measure fresh-page allocation under bursts and fragmented exclusive
+   arenas. The new arena path temporarily claims extra contiguous slices
+   and immediately releases the unaligned ends. A search that directly
+   finds an aligned span could reduce bitmap traffic and serve aligned
+   holes that cannot fit the temporary padding. First count failed
+   allocations and bitmap attempts by alignment and occupancy, and
+   measure page refill p99 and committed bytes. On ordinary fresh pages,
+   check whether gating the `disallow_os_alloc` read on large-alignment
+   requests helps. The stable warm-page control cannot answer that.
+2. Measure membership-filter saturation in the live profiler. With the
+   default 16,384-sample cap, full shards average 256 samples across 64
+   bits, so a uniformly distributed unseen address would hit an occupied
+   bit about 98% of the time. A hit takes the shard mutex on the free path.
+   Compare a larger exact bitset against the current one at several
+   occupancies. Track unnecessary lock acquisitions, remote-free p99,
+   metadata bytes and dropped samples.
+3. Reuse one process information snapshot across metrics consumers.
+   On Linux each call reads procfs, and native JSON also fetches process
+   metrics. Measure scrape CPU with shared snapshots and typed field
+   extraction before adding another statistics API.
+
+## Validation
+
+The macOS arm64 release workspace suites passed with default and all
+features. The new arena regression failed at allocation on the old pin
+in a separate build. A standalone probe also returned a 4 MiB-aligned
+block from a shared arena after direct OS allocation was disabled.
+Linux arm64 passed 74 allocator tests per configuration in
+the default and secure-checked/debug/no-profile runs, plus the raw API,
+44 isolated environment cases, allocation-count, startup and native
+pprof checks. An ARMv7 Linux musl sample linked successfully. The two
+Cargo include keys produced the same corrected header directory in a
+downstream build. The RustFS-backed profiler and the aligned Criterion
+smoke test passed. Formatting, Clippy, API and ABI checks, and the 0.7.6
+version and changelog checks passed.
+
+---
+
 # 0.7.6 allocator and performance review — 2026-11-27
 
 The remote project base `d927f57` carries 0.7.5 and one Unreleased section.

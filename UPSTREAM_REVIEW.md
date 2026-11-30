@@ -1,3 +1,49 @@
+# 0.7.6 arena and Rust build interface refresh — 2026-11-30
+
+The project base after `git pull --ff-only` was `209d222`. The native pin
+advances 22 commits from `a7fd4512` to `317e1514` on dev3 (C version
+30702). Official main3 still resolves to `bc44251a`, and v3.7.1 is the
+latest tagged release.
+[dev3 comparison](https://github.com/microsoft/mimalloc/compare/a7fd45125a1eb5da1dfe18b7a67f0d86c9bc55e2...317e1514c3c21623cd5ece9e11b38cfce36c4987),
+[official Rust source](https://github.com/microsoft/mimalloc/tree/bc44251a1198409399bca17e319914795e8903d1/contrib/rust),
+[v3.7.1 release](https://github.com/microsoft/mimalloc/releases/tag/v3.7.1)
+
+- The merged PR query from November 26 finds #1527, #1524 and #1523.
+  The latter two are ancestors of the previous pin. #1527 adds SwiftPM
+  packaging via native build traits and `src/static.c`. It merged into
+  dev3 as `1ed6cc95` at 2026-11-29 21:56 UTC. #1528 closed without
+  merging.
+  [#1527](https://github.com/microsoft/mimalloc/pull/1527),
+  [#1524](https://github.com/microsoft/mimalloc/pull/1524),
+  [#1523](https://github.com/microsoft/mimalloc/pull/1523),
+  [#1528](https://github.com/microsoft/mimalloc/pull/1528)
+- Large-alignment allocation can use exclusive arenas or eligible arenas
+  when direct OS allocation is disabled. The allocator claims extra
+  contiguous slices for alignment and returns the unused prefix and suffix.
+  Arena-backed singleton pages are tracked as huge internally. The Rust
+  regression test exercises 1 MiB and 4 MiB alignment, zeroing, growth and
+  repeated reuse through the existing `Heap` API.
+  [Arena change](https://github.com/microsoft/mimalloc/commit/09eb7f1b7780fa3ff2d4ec6ec80dc44b86816be0)
+- Other upstream changes include FreeBSD large-page size detection, native
+  fuzz and tracking support, cross-compilation and vcpkg fixes, and optional
+  C++ new/delete interposition.
+- The public C header diff adjusts symbol visibility and legacy ownership
+  declarations. Function signatures, option IDs and exported layouts are
+  unchanged. Official Rust allocator, arena and heap implementations match
+  main3. The sys binding diff against main3 only changes the version constant.
+  This workspace verifies 175 Rust functions, 46 option IDs, 166 C
+  signatures, nine callbacks and three layouts.
+- The dev3 Rust build adds include metadata, an atomics library override
+  and Windows direct TLS. Both Cargo include metadata keys here resolve
+  to the standalone header tree with the QSBR correction.
+  `MIMALLOC_ATOMIC_LIB` follows the native Rust build's linker selection
+  and leaves the existing ARMv6 targets covered. Direct TLS is documented
+  as an application-level CFLAGS setting because both slots must stay
+  below index 64. The upstream empty `v2` compatibility feature has no
+  native behavior.
+
+---
+
 # 0.7.6 process statistics and allocation refresh — 2026-11-29
 
 `git pull --ff-only` confirmed project base `d3030fd`. Microsoft

@@ -64,9 +64,10 @@ impl TargetCfg {
         matches!(self.os.as_str(), "linux" | "freebsd")
     }
 
-    fn needs_armv6_atomic(&self) -> bool {
-        self.arch == "arm"
-            && (self.triple.starts_with("armv6") || self.triple.starts_with("arm-unknown"))
+    fn needs_atomic_lib(&self) -> bool {
+        (self.os == "linux" && matches!(self.arch.as_str(), "arm" | "riscv32"))
+            || (self.arch == "arm"
+                && (self.triple.starts_with("armv6") || self.triple.starts_with("arm-unknown")))
     }
 }
 
@@ -226,6 +227,7 @@ fn main() {
     public_headers::prepare(&PathBuf::from("c_src/mimalloc/include"), &include)
         .expect("failed to prepare standalone public headers");
     println!("cargo:include={}", include.display());
+    println!("cargo:INCLUDE_DIR={}", include.display());
     println!(
         "cargo:rustc-env=MIMALLOC_PUBLIC_INCLUDE={}",
         include.display()
@@ -351,9 +353,15 @@ fn link_system_libs(target: &TargetCfg) {
         println!("cargo:rustc-link-lib=user32");
     }
 
-    // ARMv6: needs libatomic for 64-bit atomic operations
-    // See: https://github.com/purpleprotocol/mimalloc_rust/pull/115
-    if target.needs_armv6_atomic() {
-        println!("cargo:rustc-link-lib=atomic");
+    // Some 32-bit ARM and RISC-V targets need support for 64-bit atomics.
+    if target.needs_atomic_lib() {
+        println!("cargo:rerun-if-env-changed=MIMALLOC_ATOMIC_LIB");
+        println!("cargo:rerun-if-env-changed=DEP_ATOMIC");
+        let library = env::var("MIMALLOC_ATOMIC_LIB")
+            .or_else(|_| env::var("DEP_ATOMIC"))
+            .unwrap_or_else(|_| "atomic".into());
+        if !library.is_empty() {
+            println!("cargo:rustc-link-lib={library}");
+        }
     }
 }

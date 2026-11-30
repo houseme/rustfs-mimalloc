@@ -10,7 +10,7 @@ High-performance [mimalloc](https://github.com/microsoft/mimalloc) V3 global all
 
 ## Overview
 
-`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.2 development snapshot, commit `a7fd4512`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
+`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.2 development snapshot, commit `317e1514`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
 
 Release notes for all three crates are maintained in [CHANGELOG.md](CHANGELOG.md).
 
@@ -178,15 +178,17 @@ for small allocations with a larger alignment.
 
 ### Upstream APIs and migration
 
-The submodule pins dev3 commit `a7fd4512`, a v3.7.2 development snapshot after
+The submodule pins dev3 commit `317e1514`, a v3.7.2 development snapshot after
 official release v3.7.1. Its numeric C version is **30702**. This update
 includes thread-heap teardown fixes, collection from threads without a heap
 context, and more consistent heap statistics during teardown and merging.
 It also lets heap visitor callbacks allocate and free under the documented
 concurrency and lifetime constraints.
-The latest dev3 changes improve native aligned-allocation inlining, update
-OS memory reclamation, and extend the macOS `override` path to typed malloc.
-[Pinned source](https://github.com/microsoft/mimalloc/commit/a7fd45125a1eb5da1dfe18b7a67f0d86c9bc55e2)
+Recent dev3 changes improve native aligned-allocation inlining, update OS
+memory reclamation, and extend the macOS `override` path to typed malloc.
+Large alignment requests can now use exclusive arenas or eligible arenas
+when direct OS allocation is disabled.
+[Pinned source](https://github.com/microsoft/mimalloc/commit/317e1514c3c21623cd5ece9e11b38cfce36c4987)
 
 Use `MiMalloc::malloc_with_usable_size`, `zalloc_with_usable_size` or
 `realloc_aligned_with_usable_size` when a buffer needs its usable capacity
@@ -442,7 +444,7 @@ let heap = heap::Heap::new_in_arena(arena).expect("failed to create heap");
 
 | Aspect | `rustfs-mimalloc` | `mimalloc` crate |
 |--------|-------------------|-------------------|
-| mimalloc version | V3 only (v3.7.2 development, `a7fd4512`) | V2/V3 (configurable) |
+| mimalloc version | V3 only (v3.7.2 development, `317e1514`) | V2/V3 (configurable) |
 | Alignment | Layout-aware native dispatch | Conditional |
 | TLS model | Configurable | Forced `initial-exec` |
 | Stats API | JSON + text + struct | JSON only |
