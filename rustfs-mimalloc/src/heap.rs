@@ -169,6 +169,52 @@ impl ThreadHeap<'_> {
         }
     }
 
+    /// Resize a live block and zero bytes beyond the saved prefix.
+    /// Returns null on failure and leaves the original block live.
+    ///
+    /// # Safety
+    /// Pass null or a live, exclusively owned mimalloc block. Set `old_size`
+    /// to the prefix length to preserve. Retained uninitialized bytes stay
+    /// uninitialized. The context requirements of [Self::malloc] apply.
+    /// Use the returned pointer after success and free it with `mi_free`.
+    #[inline]
+    pub unsafe fn rezalloc_sized(&self, ptr: *mut u8, old_size: usize, new_size: usize) -> *mut u8 {
+        unsafe {
+            rustfs_mimalloc_sys::mi_theap_rezalloc_sized(
+                self.ptr.as_ptr(),
+                ptr.cast(),
+                old_size,
+                new_size,
+            )
+            .cast()
+        }
+    }
+
+    /// As [Self::rezalloc_sized], with a nonzero power-of-two alignment.
+    ///
+    /// # Safety
+    /// The ownership and initialization requirements of
+    /// [Self::rezalloc_sized] apply.
+    #[inline]
+    pub unsafe fn rezalloc_aligned_sized(
+        &self,
+        ptr: *mut u8,
+        old_size: usize,
+        new_size: usize,
+        alignment: usize,
+    ) -> *mut u8 {
+        unsafe {
+            rustfs_mimalloc_sys::mi_theap_rezalloc_aligned_sized(
+                self.ptr.as_ptr(),
+                ptr.cast(),
+                old_size,
+                new_size,
+                alignment,
+            )
+            .cast()
+        }
+    }
+
     /// Allocate with a power-of-two alignment without another TLS lookup.
     ///
     /// # Safety
@@ -320,12 +366,12 @@ impl Heap {
     pub fn thread_local(&self) -> Option<ThreadHeap<'_>> {
         // SAFETY: this handle keeps the heap alive. The returned pointer is used
         // only on this thread and cannot outlive the borrowed heap handle.
-        NonNull::new(unsafe { rustfs_mimalloc_sys::mi_heap_theap(self.ptr.as_ptr()) }).map(|ptr| {
-            ThreadHeap {
+        NonNull::new(unsafe { rustfs_mimalloc_sys::mi_heap_get_theap(self.ptr.as_ptr()) }).map(
+            |ptr| ThreadHeap {
                 ptr,
                 _heap: PhantomData,
-            }
-        })
+            },
+        )
     }
 
     /// Create a heap that allocates exclusively from the given arena.
@@ -397,6 +443,52 @@ impl Heap {
     pub unsafe fn rezalloc(&self, ptr: *mut u8, new_size: usize) -> *mut u8 {
         unsafe {
             rustfs_mimalloc_sys::mi_heap_rezalloc(self.ptr.as_ptr(), ptr.cast(), new_size).cast()
+        }
+    }
+
+    /// Resize a live block and zero bytes beyond the saved prefix.
+    /// Returns null on failure and leaves the original block live.
+    ///
+    /// # Safety
+    /// Pass null or a live, exclusively owned mimalloc block. Set `old_size`
+    /// to the prefix length to preserve. Retained uninitialized bytes stay
+    /// uninitialized. Use the returned pointer after success and free it
+    /// with `mi_free`.
+    #[inline]
+    pub unsafe fn rezalloc_sized(&self, ptr: *mut u8, old_size: usize, new_size: usize) -> *mut u8 {
+        unsafe {
+            rustfs_mimalloc_sys::mi_heap_rezalloc_sized(
+                self.ptr.as_ptr(),
+                ptr.cast(),
+                old_size,
+                new_size,
+            )
+            .cast()
+        }
+    }
+
+    /// As [Self::rezalloc_sized], with a nonzero power-of-two alignment.
+    ///
+    /// # Safety
+    /// The ownership and initialization requirements of
+    /// [Self::rezalloc_sized] apply.
+    #[inline]
+    pub unsafe fn rezalloc_aligned_sized(
+        &self,
+        ptr: *mut u8,
+        old_size: usize,
+        new_size: usize,
+        alignment: usize,
+    ) -> *mut u8 {
+        unsafe {
+            rustfs_mimalloc_sys::mi_heap_rezalloc_aligned_sized(
+                self.ptr.as_ptr(),
+                ptr.cast(),
+                old_size,
+                new_size,
+                alignment,
+            )
+            .cast()
         }
     }
 

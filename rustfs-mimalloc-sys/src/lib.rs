@@ -1,6 +1,6 @@
 //! Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3.
 //!
-//! Pinned to upstream dev3 commit `317e1514` (C version 30702).
+//! Pinned to upstream dev3 commit `1ec5a5da` (C version 30703).
 //!
 //! For a safe wrapper, use the `rustfs-mimalloc` crate.
 //!
@@ -351,12 +351,138 @@ unsafe extern "C" {
     /// alignment route through the generic free (matching upstream), so only
     /// the arguments' correctness is the caller's responsibility.
     pub fn mi_free_size_aligned(p: *mut c_void, size: size_t, alignment: size_t);
+    /// Free a block with its original requested size and alignment.
+    ///
+    /// # Safety
+    /// The requirements of [`mi_free_size_aligned`] apply.
+    pub fn mi_free_sized_aligned(p: *mut c_void, size: size_t, alignment: size_t);
     /// Free an aligned allocation by its alignment alone.
     ///
     /// # Safety
     /// `p` must be null or a live mimalloc allocation allocated with exactly
     /// `alignment`; upstream ignores the value in release builds.
     pub fn mi_free_aligned(p: *mut c_void, alignment: size_t);
+}
+
+// Old extent is explicit so the input can come from an ordinary allocation.
+unsafe extern "C" {
+    /// Preserve up to `oldsize` bytes and zero the rest of the requested result.
+    /// On failure, the original allocation remains live.
+    ///
+    /// # Safety
+    /// `p` must be null or a live, exclusively owned mimalloc block. Pass the
+    /// prefix length to preserve in `oldsize` and use the returned pointer
+    /// after success. Any uninitialized bytes retained in the prefix stay
+    /// uninitialized.
+    pub fn mi_rezalloc_sized(p: *mut c_void, oldsize: size_t, newsize: size_t) -> *mut c_void;
+    /// Use element counts with [`mi_rezalloc_sized`]. A new count overflow
+    /// returns null and preserves the input block.
+    pub fn mi_recalloc_sized(
+        p: *mut c_void,
+        oldcount: size_t,
+        newcount: size_t,
+        size: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_rezalloc_sized`], with power-of-two alignment.
+    pub fn mi_rezalloc_aligned_sized(
+        p: *mut c_void,
+        oldsize: size_t,
+        newsize: size_t,
+        alignment: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_rezalloc_sized`], with power-of-two alignment at `p + offset`.
+    pub fn mi_rezalloc_aligned_at_sized(
+        p: *mut c_void,
+        oldsize: size_t,
+        newsize: size_t,
+        alignment: size_t,
+        offset: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_recalloc_sized`], with power-of-two alignment.
+    pub fn mi_recalloc_aligned_sized(
+        p: *mut c_void,
+        oldcount: size_t,
+        newcount: size_t,
+        size: size_t,
+        alignment: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_recalloc_sized`], with power-of-two alignment at `p + offset`.
+    pub fn mi_recalloc_aligned_at_sized(
+        p: *mut c_void,
+        oldcount: size_t,
+        newcount: size_t,
+        size: size_t,
+        alignment: size_t,
+        offset: size_t,
+    ) -> *mut c_void;
+
+    /// As [`mi_rezalloc_sized`], using the supplied heap.
+    pub fn mi_heap_rezalloc_sized(
+        heap: *mut mi_heap_t,
+        p: *mut c_void,
+        oldsize: size_t,
+        newsize: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_recalloc_sized`], using the supplied heap.
+    pub fn mi_heap_recalloc_sized(
+        heap: *mut mi_heap_t,
+        p: *mut c_void,
+        oldcount: size_t,
+        newcount: size_t,
+        size: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_rezalloc_aligned_sized`], using the supplied heap.
+    pub fn mi_heap_rezalloc_aligned_sized(
+        heap: *mut mi_heap_t,
+        p: *mut c_void,
+        oldsize: size_t,
+        newsize: size_t,
+        alignment: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_rezalloc_aligned_at_sized`], using the supplied heap.
+    pub fn mi_heap_rezalloc_aligned_at_sized(
+        heap: *mut mi_heap_t,
+        p: *mut c_void,
+        oldsize: size_t,
+        newsize: size_t,
+        alignment: size_t,
+        offset: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_recalloc_aligned_sized`], using the supplied heap.
+    pub fn mi_heap_recalloc_aligned_sized(
+        heap: *mut mi_heap_t,
+        p: *mut c_void,
+        oldcount: size_t,
+        newcount: size_t,
+        size: size_t,
+        alignment: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_recalloc_aligned_at_sized`], using the supplied heap.
+    pub fn mi_heap_recalloc_aligned_at_sized(
+        heap: *mut mi_heap_t,
+        p: *mut c_void,
+        oldcount: size_t,
+        newcount: size_t,
+        size: size_t,
+        alignment: size_t,
+        offset: size_t,
+    ) -> *mut c_void;
+
+    /// As [`mi_rezalloc_sized`], using the supplied thread heap.
+    pub fn mi_theap_rezalloc_sized(
+        theap: *mut mi_theap_t,
+        p: *mut c_void,
+        oldsize: size_t,
+        newsize: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_rezalloc_aligned_sized`], using the supplied thread heap.
+    pub fn mi_theap_rezalloc_aligned_sized(
+        theap: *mut mi_theap_t,
+        p: *mut c_void,
+        oldsize: size_t,
+        newsize: size_t,
+        alignment: size_t,
+    ) -> *mut c_void;
 }
 
 // ── Allocation with usable-size outputs ─────────────────────────────────────
@@ -636,6 +762,16 @@ unsafe extern "C" {
     /// Never returns null. On initialization failure or after thread teardown,
     /// returns an empty context whose allocations fail. Owner-thread use only.
     pub fn mi_heap_theap(heap: *mut mi_heap_t) -> *mut mi_theap_t;
+    /// Obtain the calling thread's context for a live heap.
+    /// See [`mi_heap_theap`] for the lifetime and empty-context contract.
+    pub fn mi_heap_get_theap(heap: *mut mi_heap_t) -> *mut mi_theap_t;
+    /// Get the parent heap of a live thread context, or null for an empty
+    /// context. The returned heap belongs to mimalloc.
+    ///
+    /// # Safety
+    /// `theap` must be a valid context on its owning thread. Keep the context
+    /// and its heap alive while using the returned pointer.
+    pub fn mi_theap_get_heap(theap: *const mi_theap_t) -> *mut mi_heap_t;
 
     pub fn mi_heap_malloc(heap: *mut mi_heap_t, size: size_t) -> *mut c_void;
     pub fn mi_heap_zalloc(heap: *mut mi_heap_t, size: size_t) -> *mut c_void;

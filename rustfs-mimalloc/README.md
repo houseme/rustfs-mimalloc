@@ -100,7 +100,7 @@ re-registration races eliminated.
 use rustfs_mimalloc::MiMalloc;
 use rustfs_mimalloc_sys::mi_option_t;
 
-let version = MiMalloc::version();       // 30702 = v3.7.2 development snapshot
+let version = MiMalloc::version();       // 30703 = v3.7.3 development snapshot
 let json    = MiMalloc::stats_json();    // stats as JSON
 let text    = MiMalloc::stats_print();   // stats as text
 let info    = MiMalloc::process_info();  // ProcessInfo struct
@@ -122,8 +122,8 @@ preserve the correct free path when the original allocation was over-aligned.
 
 ### Migration from 0.5
 
-The submodule is pinned to upstream **dev3 (`317e1514`)**, with C version
-30702. The latest official release is v3.7.1. QSBR's experimental constructor is raw sys FFI
+The submodule is pinned to upstream **dev3 (`1ec5a5da`)**, with C version
+30703. The latest official release is v3.7.2. QSBR's experimental constructor is raw sys FFI
 and requires a host runtime adapter; ordinary builds return null/ENOSYS. It has
 no owning `Heap` wrapper. The deprecated guarded-precise control retains ID 31
 and the old Rust names. Precise placement is selected by the native
@@ -134,6 +134,8 @@ Allocation helpers match this snapshot. `MiMalloc::expand` can reuse a
 block's existing capacity without moving it; padding-enabled builds can reject
 the request. `MiMalloc::rezalloc{,_aligned}`, `Heap::rezalloc{,_aligned}` and
 `Heap::recalloc` preserve content and zero growth for originally zeroed blocks.
+Use `rezalloc_sized` or `rezalloc_aligned_sized` on `MiMalloc`, `Heap`
+or `ThreadHeap` to pass an explicit prefix length for ordinary allocations.
 `ThreadHeap::{calloc,malloc_csize,zalloc_csize,realloc,rezalloc}` reuse the cached
 worker context. Check raw pointer results for null and follow each method's
 initialization, alignment and lifetime requirements.

@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is the shared changelog for `rustfs-mimalloc-sys`, `rustfs-mimalloc`,
 and `rustfs-mimalloc-profiling`, which share one release version.
 
-## [0.7.6] - 2026-11-30
+## [0.7.6] - 2026-12-01
 
 ### Added
 
@@ -28,10 +28,19 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 - Export `DEP_MIMALLOC_INCLUDE_DIR` alongside `DEP_MIMALLOC_INCLUDE` for
   downstream build scripts. Support `MIMALLOC_ATOMIC_LIB` on targets that
   require a separate atomics library.
+- Expose sized zeroing reallocation and array reallocation in the sys
+  crate, including aligned, offset-aligned and supported thread-heap variants.
+  Add `rezalloc_sized` and `rezalloc_aligned_sized` to `MiMalloc`, `Heap` and
+  `ThreadHeap`. The old size specifies the prefix to preserve, so inputs
+  can come from ordinary allocations. Existing Rust signatures still
+  link to the original C symbols.
+- Bind `mi_heap_get_theap`, `mi_theap_get_heap` and `mi_free_sized_aligned`.
 
 ### Changed
 
-- Pin mimalloc dev3 to `317e1514` (C version 30702). Inherit
+- Pin mimalloc dev3 to `1ec5a5da` (C version 30703). Inherit v3.7.2 and
+  subsequent MSVC atomic barriers, purge accounting and allocation
+  error reporting fixes. The pin also includes
   large-alignment support in exclusive arenas and when direct OS allocation
   is disabled, FreeBSD large-page detection, aligned-allocation inlining,
   OS memory reclamation updates, and typed malloc interposition for macOS
@@ -63,7 +72,9 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 - Compare the official `main3/contrib/rust` implementation and exercise
   Rust collections, fitting layouts, zeroed growth, and native statistics
   linkage. Validate the additional secure levels independently.
-- Audit the public C headers and official Rust surface at `317e1514`.
+- Audit the public C headers and official Rust surface at `1ec5a5da`.
+  Check sized zeroing, prefix preservation, overflow, offset alignment
+  and thread-heap parent lookup.
   Verify that exclusive arenas retain 1 MiB and 4 MiB alignment across growth.
   Exercise visitor allocation and free in both heap and thread-heap walks,
   and usable-capacity reallocation with ordinary and offset pointers.

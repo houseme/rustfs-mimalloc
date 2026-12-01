@@ -668,6 +668,48 @@ fn official_statistics_exports_link() {
     }
 }
 
+fn sized_reallocation_preserves_only_the_requested_prefix() {
+    unsafe {
+        let ptr = mi_malloc(80).cast::<u8>();
+        assert!(!ptr.is_null());
+        ptr.write_bytes(0xA5, 80);
+        let grown = mi_rezalloc_sized(ptr.cast(), 37, 81).cast::<u8>();
+        assert!(!grown.is_null());
+        assert_eq!(std::slice::from_raw_parts(grown, 37), &[0xA5; 37]);
+        assert_eq!(std::slice::from_raw_parts(grown.add(37), 44), &[0; 44]);
+        mi_free(grown.cast());
+
+        let heap = mi_heap_new();
+        assert!(!heap.is_null());
+        let theap = mi_heap_get_theap(heap);
+        assert!(!theap.is_null());
+        assert_eq!(mi_theap_get_heap(theap), heap);
+        let ptr = mi_theap_malloc(theap, 40).cast::<u8>();
+        assert!(!ptr.is_null());
+        ptr.write_bytes(0x5A, 40);
+        assert!(mi_heap_recalloc_sized(heap, ptr.cast(), 5, usize::MAX, 8).is_null());
+        assert_eq!(std::slice::from_raw_parts(ptr, 40), &[0x5A; 40]);
+        let moved =
+            mi_heap_recalloc_aligned_at_sized(heap, ptr.cast(), 5, 50, 8, 256, 3).cast::<u8>();
+        assert!(!moved.is_null());
+        assert_eq!((moved.addr() + 3) % 256, 0);
+        assert_eq!(std::slice::from_raw_parts(moved, 40), &[0x5A; 40]);
+        assert_eq!(std::slice::from_raw_parts(moved.add(40), 360), &[0; 360]);
+        let aligned =
+            mi_theap_rezalloc_aligned_sized(theap, moved.cast(), 40, 4096, 4096).cast::<u8>();
+        assert!(!aligned.is_null());
+        assert_eq!(aligned.addr() % 4096, 0);
+        assert_eq!(std::slice::from_raw_parts(aligned, 40), &[0x5A; 40]);
+        assert!(
+            std::slice::from_raw_parts(aligned.add(40), 4096 - 40)
+                .iter()
+                .all(|&b| b == 0)
+        );
+        mi_free_sized_aligned(aligned.cast(), 4096, 4096);
+        mi_heap_delete(heap);
+    }
+}
+
 fn main() {
     #[cfg(feature = "no_profile")]
     {
@@ -689,6 +731,7 @@ fn main() {
     foreign_abandon_requires_a_quiescent_owner();
     heap_lifecycle_includes_direct_os_pages();
     additional_allocation_symbols_link_and_preserve_data();
+    sized_reallocation_preserves_only_the_requested_prefix();
     usable_size_outputs_work_on_native_allocations();
     official_statistics_exports_link();
     new_option_ids_match_upstream_header();

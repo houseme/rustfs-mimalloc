@@ -155,7 +155,8 @@ pub fn inventory(header: &str, bindings: &str) -> Result<serde_json::Value> {
         }
     }
     bound.retain(|name| name.starts_with("mi_"));
-    let names = Regex::new(r"\b(mi_\w+)\s*\(")?;
+    // Legacy realloc declarations parenthesize the name to suppress macro expansion.
+    let names = Regex::new(r"\b(mi_\w+)\s*\)?\s*\(")?;
     let header_names: BTreeSet<_> = names
         .captures_iter(header)
         .map(|c| c[1].to_owned())

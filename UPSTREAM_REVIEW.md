@@ -1,3 +1,44 @@
+# 0.7.6 sized reallocation and native source refresh — 2026-12-01
+
+`git pull --ff-only` confirmed project base `5f1c091`. Microsoft released
+v3.7.2 at `d152301e` and merged dev3 into main3 as `a959ed11` in PR
+#1530. The latest verified dev3 pin, `1ec5a5da` (C version 30703),
+is 31 commits beyond `317e1514`. The release tag accounts for 24 of
+those commits. #1527 is already in the prior pin. The changes proposed
+in #1478 and #1529 landed as direct commits rather than PR merges.
+[v3.7.2 release](https://github.com/microsoft/mimalloc/releases/tag/v3.7.2),
+[#1530](https://github.com/microsoft/mimalloc/pull/1530),
+[#1478](https://github.com/microsoft/mimalloc/pull/1478),
+[#1529](https://github.com/microsoft/mimalloc/pull/1529),
+[dev3 comparison](https://github.com/microsoft/mimalloc/compare/317e1514c3c21623cd5ece9e11b38cfce36c4987...1ec5a5dac8b1c348f9535dd7f4275c91fa2982a3)
+
+- The new sized reallocation family takes an explicit old size or
+  element count. It copies only the requested old prefix, capped at the
+  usable size, and zeros the newly exposed bytes. It supports ordinary
+  input blocks. Upstream C uses macros to select the new signatures and
+  retains the old binary symbols. This crate exposes both by their link
+  names so existing Rust callers keep their original signatures.
+- Bind the 14 sized zeroing entry points plus `mi_free_sized_aligned`,
+  `mi_heap_get_theap` and `mi_theap_get_heap`. The latter returns a
+  borrowed heap and yields null for an empty context. Internal allocator
+  calls use the canonical sized free and heap lookup.
+- Official main3 and dev3 have matching Rust allocator and heap source.
+  Their manifests and sys version constant differ. The official allocator
+  adopts sized reallocation for `Allocator::grow_zeroed`. This crate
+  exposes it explicitly on `MiMalloc`, `Heap` and `ThreadHeap` and keeps
+  the existing trait path based on the mixed microbenchmark results.
+  [Official Rust source](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust)
+- The native pin includes the concurrent heap deletion fix, process
+  initialization hook and the post-release changes for MSVC compiler
+  barriers, Linux arena purge accounting, errno on allocation failure,
+  and the Xcode CMake generator. The initialization hook is available
+  via target CFLAGS with an application-provided C symbol.
+- API inventory includes 192 Rust functions and 46 option IDs. ABI
+  projection includes 183 C signatures, nine callbacks and three
+  layouts. The inventory recognizes parenthesized legacy declarations.
+
+---
+
 # 0.7.6 arena and Rust build interface refresh — 2026-11-30
 
 The project base after `git pull --ff-only` was `209d222`. The native pin

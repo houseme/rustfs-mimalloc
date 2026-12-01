@@ -1,3 +1,54 @@
+# 0.7.6 zeroed-growth review — 2026-12-01
+
+The v3.7.3 development pin adds native sized zeroing reallocation.
+The old size bounds the preserved prefix, and the native implementation
+can avoid copying spare bytes from a block that moves. Its aligned path
+also zeros up to the native usable size. The Rust `Allocator::grow_zeroed`
+path zeros the requested range, while `MiMallocExcess` zeros all capacity
+it returns. The new native APIs currently have no usable-size output.
+[Upstream review](UPSTREAM_REVIEW.md)
+
+Two macOS arm64 release runs on stable Rust 1.100.1 compared plain native
+aligned realloc plus Rust tail zeroing with the new sized native call.
+Both paths ran in the same binary against `1ec5a5da` in ABBA order, with
+12 timed batches per block. Each operation included allocating and
+initializing the old block, growing it and freeing the result. The
+untimed control verified movement or reuse, alignment, prefix and zeros.
+
+| Growth and alignment | First run, ns per operation | Repeat, ns per operation |
+| --- | ---: | ---: |
+| 73 → 79 bytes in place, alignment 8 | 9.00 → 8.84, drift exceeded 5% | 7.88 → 8.76 |
+| 73 → 1,025 bytes moved, alignment 8 | 22.43 → 22.32 | 19.82 → 20.94 |
+| 129 → 8,193 bytes moved, alignment 4,096 | 173.85 → 110.86, drift exceeded 5% | 132.02 → 117.14, drift exceeded 5% |
+
+The ordinary cases did not show a reproducible gain, and both
+over-aligned comparisons failed the drift check. The allocator trait
+retains its current dispatch. Callers can use the explicit sized APIs
+when they need to control the prefix independently of native capacity.
+
+Follow-up measurements should cover these paths:
+
+1. Isolate reallocation from setup and free with separately prepared
+   batches. Collect thread CPU, moved bytes, zeroed bytes and usable
+   capacity across class boundaries. Check whether over-aligned moved
+   growth consistently benefits before changing trait dispatch.
+2. Measure Linux burst allocation and purge cycles after the native
+   dirty-bitmap change. Record `current_commit`, RSS, page faults and
+   refill p99. Empty steady-state allocations do not exercise these
+   accounting transitions.
+3. Measure live-profiler shard lock traffic at multiple occupancies
+   before changing the membership filter. Report metadata cost and
+   dropped samples together with free latency.
+
+macOS arm64 passed release workspace tests with default and all features.
+Linux arm64 passed 74 allocator tests and the raw API, 44 option cases,
+allocation-count, startup and native pprof checks in both the default and
+secure-checked/debug/no-profile builds. The local release archives
+contain all 17 new C symbols. Formatting, Clippy, rustdoc, API/ABI checks,
+eight ABI controls and the 0.7.6 changelog check passed.
+
+---
+
 # 0.7.6 arena and performance follow-up — 2026-11-30
 
 The native refresh to `317e1514` enables large alignments in exclusive

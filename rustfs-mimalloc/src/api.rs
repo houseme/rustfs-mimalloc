@@ -202,6 +202,42 @@ impl MiMalloc {
         unsafe { rustfs_mimalloc_sys::mi_rezalloc(ptr.cast(), new_size).cast() }
     }
 
+    /// Resize a live block and zero bytes beyond the saved prefix.
+    /// Returns null on failure and leaves the original block live.
+    ///
+    /// # Safety
+    /// Pass null or a live, exclusively owned mimalloc block. Set `old_size`
+    /// to the prefix length to preserve. Retained uninitialized bytes stay
+    /// uninitialized. Use the returned pointer after success and free it
+    /// with `mi_free`.
+    #[inline]
+    pub unsafe fn rezalloc_sized(ptr: *mut u8, old_size: usize, new_size: usize) -> *mut u8 {
+        unsafe { rustfs_mimalloc_sys::mi_rezalloc_sized(ptr.cast(), old_size, new_size).cast() }
+    }
+
+    /// As [Self::rezalloc_sized], with a nonzero power-of-two alignment.
+    ///
+    /// # Safety
+    /// The ownership and initialization requirements of
+    /// [Self::rezalloc_sized] apply.
+    #[inline]
+    pub unsafe fn rezalloc_aligned_sized(
+        ptr: *mut u8,
+        old_size: usize,
+        new_size: usize,
+        alignment: usize,
+    ) -> *mut u8 {
+        unsafe {
+            rustfs_mimalloc_sys::mi_rezalloc_aligned_sized(
+                ptr.cast(),
+                old_size,
+                new_size,
+                alignment,
+            )
+            .cast()
+        }
+    }
+
     /// Reallocate zero-initialized memory while retaining its alignment.
     ///
     /// # Safety
@@ -608,7 +644,7 @@ mod tests {
     fn version_is_v3() {
         assert_eq!(
             MiMalloc::version(),
-            30702,
+            30703,
             "expected the pinned native C version"
         );
     }

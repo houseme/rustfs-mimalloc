@@ -18,7 +18,7 @@ int main() {
   heap = mi_heap_new();
   if (!heap) return 4;
   mi_theap_t* local = mi_heap_theap(heap);
-  p = mi_theap_rezalloc_aligned(local, nullptr, 73, 4096);
+  p = mi_theap_rezalloc_aligned(local, nullptr, 0, 73, 4096);
   if (!p) return 5;
   p = mi_theap_realloc_aligned(local, p, 8192, 4096);
   if (!p) return 6;

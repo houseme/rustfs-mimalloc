@@ -81,11 +81,11 @@ unsafe impl GlobalAlloc for MiMalloc {
 
     #[inline(always)]
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        // `mi_free_size_aligned` routes small frees to the page-metadata fast
+        // `mi_free_sized_aligned` routes small frees to the page-metadata fast
         // path and degrades to plain `mi_free` for over-aligned allocations,
         // mirroring upstream's own sizing rules.
         unsafe {
-            rustfs_mimalloc_sys::mi_free_size_aligned(
+            rustfs_mimalloc_sys::mi_free_sized_aligned(
                 ptr as *mut c_void,
                 layout.size(),
                 layout.align(),
