@@ -321,8 +321,18 @@ fn registry_package(args: &mut Args) -> Result<(String, String)> {
 }
 
 fn registry_agent() -> ureq::Agent {
+    #[expect(
+        deprecated,
+        reason = "Keep the verifier's ring provider and its existing platform build requirements"
+    )]
+    let provider = rustls::crypto::ring::default_provider();
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .unversioned_rustls_crypto_provider(provider.into())
+                .build(),
+        )
         .build()
         .into()
 }

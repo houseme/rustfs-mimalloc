@@ -35,6 +35,9 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   per heap or subprocess.
 - Keep `no_profile` effective with the new multi-profiler sampler while
   retaining explicit snapshots and raw control symbols.
+- Refresh build and release dependencies, including `cc` 1.13.0,
+  `sha2` 0.11.3, `ureq` 3.6.0 and `action-gh-release` 3.0.5.
+  The registry verifier explicitly selects the same `ring` TLS provider.
 
 ### Added
 

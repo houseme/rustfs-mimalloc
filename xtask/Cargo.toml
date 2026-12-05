@@ -10,6 +10,7 @@ description = "Rust maintenance and release tools for rustfs-mimalloc"
 anyhow.workspace = true
 flate2.workspace = true
 regex.workspace = true
+rustls.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 shlex.workspace = true

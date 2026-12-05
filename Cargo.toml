@@ -18,7 +18,7 @@ rustfs-mimalloc = { path = "rustfs-mimalloc", version = "0.8.0" }
 rustfs-mimalloc-sys = { path = "rustfs-mimalloc-sys", version = "0.8.0" }
 
 backtrace = "0.3"
-cc = "1.12.0"
+cc = "1.13.0"
 criterion = "0.8.2"
 findshlibs = "0.10"
 libc = "0.2"
@@ -34,11 +34,12 @@ rustversion = "1.0.23"
 anyhow = "1.0.105"
 flate2 = "1.1.11"
 regex = "1.13.2"
+rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
 serde_json = "1.0.154"
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 shlex = "2.0.1"
 syn = { version = "3.0.10", features = ["full"] }
 tar = "0.4.46"
 tempfile = "3.27.0"
 toml = "1.2.3"
-ureq = { version = "3.5.2", default-features = false, features = ["rustls"] }
+ureq = { version = "3.6.0", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
