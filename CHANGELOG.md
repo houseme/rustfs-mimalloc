@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is the shared changelog for `rustfs-mimalloc-sys`, `rustfs-mimalloc`,
 and `rustfs-mimalloc-profiling`, which share one release version.
 
+## [0.7.7] - 2026-12-06
+
+### Changed
+
+- Publish the synchronized allocator, sys and profiling crates as a
+  compatibility release on the 0.7 series. The native pin remains
+  `1ec5a5da` and the public profiler hook table keeps the v0.7.6 layout.
+
 ## [0.7.6] - 2026-12-01
 
 ### Added
