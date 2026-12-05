@@ -14,10 +14,9 @@
 //! before the value drops, including callbacks from earlier attachments.
 //!
 //! # Subprocess attachments
-//! Each native subprocess has one profiler slot. Attaching to an occupied
-//! slot fails. This wrapper tracks its subprocess, detaches it before a new
-//! attachment and stops sampling when detached. Distinct subprocesses can
-//! have independent profilers.
+//! Each native subprocess has up to four profiler slots by default.
+//! This wrapper tracks its subprocess and removes its own registration
+//! before a new attachment. Detaching also stops sampling.
 //!
 //! # Examples
 //! ```no_run
@@ -135,7 +134,7 @@ impl PprofProfiler {
             .expect("base file name was built from valid UTF-8")
     }
 
-    /// Attach to all current and future heaps in the main subprocess.
+    /// Attach to eligible current and future heaps in the main subprocess.
     /// Returns `true` when the profiler is attached. Attaching stops a
     /// running profiler first; call [`Self::start`] to begin sampling.
     /// Any previous subprocess attachment is detached before this attempt.
@@ -158,10 +157,11 @@ impl PprofProfiler {
         unsafe { self.attach_subproc(rustfs_mimalloc_sys::mi_subproc_main()) }
     }
 
-    /// Attach to all current and future heaps of a custom subprocess
+    /// Attach to eligible current and future heaps of a custom subprocess
     /// created through [`rustfs_mimalloc_sys::mi_subproc_new`], over
     /// [`rustfs_mimalloc_sys::mi_subproc_profile`]. See [`Self::attach`]
-    /// for attach semantics. Each subprocess has an independent slot.
+    /// for attach semantics. Heaps that disabled profiling or have no free
+    /// profiler slots can skip the attachment.
     ///
     /// # Safety
     /// [`Self::attach`]'s callback-quiescence and registration requirements
@@ -186,7 +186,7 @@ impl PprofProfiler {
         if let Some(subproc) = self.attached_to.take() {
             // SAFETY: A successful unsafe attachment guarantees the subprocess
             // is live and its registration belongs to this handle until detach.
-            unsafe { rustfs_mimalloc_sys::mi_subproc_profile(subproc, core::ptr::null_mut()) };
+            unsafe { rustfs_mimalloc_sys::mi_subproc_profile_detach(subproc, self.ptr.as_ptr()) };
         }
     }
 

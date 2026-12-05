@@ -1,3 +1,40 @@
+# 0.8.0 native batching and profiler ABI review — 2026-12-06
+
+`git pull --ff-only` confirmed project base `9aa8e45` at v0.7.6.
+The native pin advances from `1ec5a5da` to `8dc997f0` on dev3.
+The Git ancestry range contains 67 commits, including merges from
+the batching branch. The C version stays at 30703. The latest
+official release remains v3.7.2 and main3 remains at `a959ed11`.
+[Native comparison](https://github.com/microsoft/mimalloc/compare/1ec5a5dac8b1c348f9535dd7f4275c91fa2982a3...8dc997f048c66dedf30d46904e334b180d121595),
+[official Rust source](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust)
+
+- The new merged PRs are #1535 (compiler warnings) and #1536 (CPython
+  WASI build integration), both in dev3. #1530, the prior v3.7.2
+  release PR, is unchanged. The lightweight Linux guard implementation
+  associated with #1533 landed directly in `4312681a`. As checked on
+  December 6, PR #1533 itself is still open.
+  [#1535](https://github.com/microsoft/mimalloc/pull/1535),
+  [#1536](https://github.com/microsoft/mimalloc/pull/1536),
+  [#1533](https://github.com/microsoft/mimalloc/pull/1533),
+  [guard commit](https://github.com/microsoft/mimalloc/commit/4312681a)
+- Other native changes include page layout improvements for arm64,
+  batching eligible cross-thread frees by page, and Linux USDT allocation
+  and free probes. Bulk frees can reduce shared-list publications,
+  while delaying a small number of frees can defer reuse.
+  [Page layout](https://github.com/microsoft/mimalloc/commit/8329a2d5),
+  [Profiling changes](https://github.com/microsoft/mimalloc/commit/390c2915)
+- The official Rust source on main3 has no new API work in this interval.
+  Dev3's official Rust implementation still differs from main3 only in
+  version metadata, documentation version references and the sys C version
+  constant. The new profiler surface comes from `mimalloc-profile.h`.
+- Adopt the versioned profiler table and five new C functions. Default
+  initialization sets the ABI version, the wrapper detaches only its own
+  registration, and the compatibility build keeps both deferred and eager
+  allocation sampling off under `no_profile`. Rust checks cover 197 names,
+  46 option IDs, 188 C signatures, nine callbacks and three layouts.
+
+---
+
 # 0.7.6 sized reallocation and native source refresh — 2026-12-01
 
 `git pull --ff-only` confirmed project base `5f1c091`. Microsoft released

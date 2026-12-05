@@ -10,7 +10,7 @@ High-performance [mimalloc](https://github.com/microsoft/mimalloc) V3 global all
 
 ```toml
 [dependencies]
-rustfs-mimalloc = "0.7.6"
+rustfs-mimalloc = "0.8.0"
 ```
 
 ```rust
@@ -83,9 +83,9 @@ excess.extend_from_slice(b"payload");
 (`mi_pprof_profiler_new`) with RAII start/stop/snapshot/drop ordering, writing
 C-side sampled protobuf or text snapshots at a fraction of the cost of
 Rust-side unwinding. `attach` and `attach_subproc` are unsafe because callers
-must quiesce callbacks before Drop. Each subprocess has an independent
-registration. Retargeting releases the prior registration, and detach stops
-sampling and releases the recorded subprocess. See the module documentation.
+must quiesce callbacks before Drop. Each subprocess supports up to four
+profiler registrations by default. Retargeting and Drop stop sampling and
+detach this profiler's own registration. See the module documentation.
 
 ### Callback registration
 
@@ -122,7 +122,7 @@ preserve the correct free path when the original allocation was over-aligned.
 
 ### Migration from 0.5
 
-The submodule is pinned to upstream **dev3 (`1ec5a5da`)**, with C version
+The submodule is pinned to upstream **dev3 (`8dc997f0`)**, with C version
 30703. The latest official release is v3.7.2. QSBR's experimental constructor is raw sys FFI
 and requires a host runtime adapter; ordinary builds return null/ENOSYS. It has
 no owning `Heap` wrapper. The deprecated guarded-precise control retains ID 31
@@ -231,7 +231,7 @@ Applications that do not need sampled heap profiles can opt out at build time:
 
 ```toml
 [dependencies]
-rustfs-mimalloc = { version = "0.7.6", features = ["no_profile"] }
+rustfs-mimalloc = { version = "0.8.0", features = ["no_profile"] }
 ```
 
 This removes profiling sampling from allocation/free paths and disables

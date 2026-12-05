@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/rustfs-mimalloc-sys/badge.svg)](https://docs.rs/rustfs-mimalloc-sys)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE)
 
-Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `1ec5a5da` (C version 30703).
+Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `8dc997f0` (C version 30703).
 
 For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/rustfs-mimalloc).
 
@@ -12,7 +12,7 @@ For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/
 
 ```toml
 [dependencies]
-rustfs-mimalloc-sys = "0.7.6"
+rustfs-mimalloc-sys = "0.8.0"
 ```
 
 ```rust
@@ -87,8 +87,8 @@ This crate vendors the mimalloc V3 C source and compiles it via the `cc` crate. 
 - Raw `mi_theap_alloc_new*` C++-semantics FFI; callers must not allow a foreign
   exception from an installed C++ new-handler to unwind into Rust
 - Raw experimental profiling FFI from `mimalloc-profile.h`, including
-  `mi_profiler_snapshot` and `mi_pprof_profiler_{new,delete}`. V3.5.4 adds
-  `on_snapshot` to `mi_profiler_t` and changes callback heap pointers to mutable
+  `mi_profiler_snapshot`, `mi_pprof_profiler_{new,delete}`, per-profiler
+  detach functions and Linux USDT profiler handles
 - `mi_free_small_local{,_nonnull}` for small pages still owned by the calling thread
 - `mi_arena_area` and `mi_arena_contains` query reserved regions and membership
 - Raw error, output and deferred-free callback registration APIs
@@ -115,6 +115,18 @@ C headers map the unsuffixed call macros to the new signatures, and
 Rust's unsuffixed declarations continue to call the original symbols.
 `mi_heap_get_theap` obtains the calling thread's context and
 `mi_theap_get_heap` returns its borrowed parent heap.
+
+Version 0.8.0 adopts the native profiler ABI v2. Initialize raw hook
+tables with `mi_profiler_t::default()` before assigning callbacks and
+sampling parameters. Upstream accepts up to four profilers per heap or
+subprocess by default. Pass the attached pointer to a detach call to
+remove just that profiler, then quiesce its callbacks before freeing its
+state. Linux x86-64 and arm64 builds can expose sampled-allocation USDT
+probes. `mi_usdt_profiler_new` returns null when those probes are unavailable.
+
+The upstream default batches eligible cross-thread frees. Set
+`-DMI_FREE_BATCH=0` in target-specific CFLAGS for controlled comparisons
+of throughput and reclaim timing.
 
 `mi_option_allow_thp` supports 0 (disable), 1 (allow) and
 2 (also avoid splitting during purge), with Linux defaulting to 2 and Android

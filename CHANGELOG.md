@@ -8,6 +8,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is the shared changelog for `rustfs-mimalloc-sys`, `rustfs-mimalloc`,
 and `rustfs-mimalloc-profiling`, which share one release version.
 
+## [0.8.0] - 2026-12-06
+
+### Changed
+
+- Pin mimalloc dev3 to `8dc997f0` (C version 30703). Inherit batched
+  cross-thread frees, a smaller native page metadata layout on arm64,
+  Linux lightweight guard support where available, and WASI, Emscripten
+  and compiler portability fixes.
+- Adopt upstream profiler ABI v2. Raw `mi_profiler_t` literals must use
+  the new layout and `MI_PROFILE_VERSION`. Start with
+  `mi_profiler_t::default()` to initialize the version and reserved fields.
+- Detach only the owned registration when a native `PprofProfiler`
+  changes subprocess or drops. Upstream supports four profilers by default
+  per heap or subprocess.
+- Keep `no_profile` effective with the new multi-profiler sampler while
+  retaining explicit snapshots and raw control symbols.
+
+### Added
+
+- Bind `mi_heap_profile_detach`, `mi_subproc_profile_detach`,
+  `mi_profile_detach`, and `mi_usdt_profiler_{new,delete}`.
+
+### Validation
+
+- Verify the profiler layout and symbols against upstream headers. Exercise
+  version rejection, two active profilers, independent detachment, pprof
+  ownership and the disabled-sampling path.
+
 ## [0.7.6] - 2026-12-01
 
 ### Added

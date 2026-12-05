@@ -1,6 +1,6 @@
 //! Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3.
 //!
-//! Pinned to upstream dev3 commit `1ec5a5da` (C version 30703).
+//! Pinned to upstream dev3 commit `8dc997f0` (C version 30703).
 //!
 //! For a safe wrapper, use the `rustfs-mimalloc` crate.
 //!
@@ -58,6 +58,8 @@ pub const MI_SMALL_SIZE_MAX: size_t = MI_SMALL_WSIZE_MAX * core::mem::size_of::<
 
 /// Maximum user data bytes stored inline with a sampled profiling allocation.
 pub const MI_PROFILE_SAMPLE_DATA_MAX_SIZE: size_t = 1024;
+/// Required version field for the native profiling hook table.
+pub const MI_PROFILE_VERSION: size_t = 2;
 
 // ── Opaque types ────────────────────────────────────────────────────────────
 
@@ -249,13 +251,39 @@ pub struct mi_profiler_sample_data_t {
 /// Experimental mimalloc profiling hook table.
 #[repr(C)]
 pub struct mi_profiler_t {
+    pub version: size_t,
+    /// Optional NUL-terminated name that stays live through detachment.
+    pub name: *const c_char,
     pub reserved: *mut c_void,
     pub sample_data_size: size_t,
     pub initial_sample_rate: size_t,
+    /// Use a deterministic sample rate in place of Poisson sampling.
+    pub use_fixed_sample_rate: bool,
     pub on_alloc: Option<mi_profiler_on_alloc_fun>,
     pub on_free: Option<mi_profiler_on_free_fun>,
     pub on_realloc_inplace: Option<mi_profiler_on_realloc_inplace_fun>,
     pub on_snapshot: Option<mi_profiler_on_snapshot_fun>,
+    pub reserved2: *mut c_void,
+    pub reserved3: *mut c_void,
+}
+
+impl Default for mi_profiler_t {
+    fn default() -> Self {
+        Self {
+            version: MI_PROFILE_VERSION,
+            name: core::ptr::null(),
+            reserved: core::ptr::null_mut(),
+            sample_data_size: 0,
+            initial_sample_rate: 0,
+            use_fixed_sample_rate: false,
+            on_alloc: None,
+            on_free: None,
+            on_realloc_inplace: None,
+            on_snapshot: None,
+            reserved2: core::ptr::null_mut(),
+            reserved3: core::ptr::null_mut(),
+        }
+    }
 }
 
 // ── Standard malloc interface ───────────────────────────────────────────────
@@ -1055,12 +1083,31 @@ unsafe extern "C" {
 // ── Experimental profiling ─────────────────────────────────────────────────
 
 unsafe extern "C" {
-    /// Attach and stop the profiler. Free callbacks cover samples from this
-    /// attachment generation. Detach and quiesce callbacks before deletion.
+    /// Attach and stop the profiler, or detach all profilers for a null pointer.
+    /// Free callbacks cover samples from this attachment generation.
+    ///
+    /// # Safety
+    /// Use a live heap and a valid [`MI_PROFILE_VERSION`] table. Keep the table,
+    /// name and callback state live and immutable until detachment and callback
+    /// quiescence, except for reserved state managed by mimalloc. Exclude
+    /// concurrent registration changes involving the same profiler or target.
     pub fn mi_heap_profile(heap: *mut mi_heap_t, profiler: *mut mi_profiler_t) -> bool;
+    /// Detach this heap's matching profiler, or all profilers if null.
+    /// Detachment does not wait for in-flight callbacks.
+    pub fn mi_heap_profile_detach(heap: *mut mi_heap_t, profiler: *mut mi_profiler_t) -> bool;
     pub fn mi_heap_profile_disable(heap: *mut mi_heap_t);
+    /// Register on the subprocess and its eligible heaps. A null pointer
+    /// detaches all profilers. See [`mi_heap_profile`] for the table contract.
     pub fn mi_subproc_profile(subproc_id: mi_subproc_id_t, profiler: *mut mi_profiler_t) -> bool;
+    /// Detach just this profiler from the subprocess and its heaps, or all
+    /// profilers if null. The caller must still quiesce callbacks.
+    pub fn mi_subproc_profile_detach(
+        subproc_id: mi_subproc_id_t,
+        profiler: *mut mi_profiler_t,
+    ) -> bool;
     pub fn mi_profile(profiler: *mut mi_profiler_t) -> bool;
+    /// As [`mi_subproc_profile_detach`], for the main subprocess.
+    pub fn mi_profile_detach(profiler: *mut mi_profiler_t) -> bool;
     /// Start sampling. Returns whether the profiler was already running —
     /// this is **not** a success flag; starting an already-running profiler
     /// returns early with `true` and changes nothing.
@@ -1081,6 +1128,12 @@ unsafe extern "C" {
         time_interval_secs: size_t,
     ) -> *mut mi_profiler_t;
     pub fn mi_pprof_profiler_delete(profiler: *mut mi_profiler_t);
+    /// Create a Linux USDT profiler and disable automatic USDT activation.
+    /// Zero uses the configured default sample rate. Returns null when USDT
+    /// support is unavailable or allocation fails.
+    pub fn mi_usdt_profiler_new(sample_rate: size_t) -> *mut mi_profiler_t;
+    /// Delete a USDT profiler. Stop, detach and quiesce all callbacks first.
+    pub fn mi_usdt_profiler_delete(profiler: *mut mi_profiler_t);
 }
 
 // ── POSIX-compatible ────────────────────────────────────────────────────────

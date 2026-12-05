@@ -4,12 +4,12 @@ pub fn patch(source: &str) -> String {
     let mut source = source.replace("\r\n", "\n");
     for (before, after) in [
         (
-            "static mi_profiler_t* mi_theap_get_enabled_profiler(const mi_theap_t* theap) {\n",
-            "static mi_profiler_t* mi_theap_get_enabled_profiler(const mi_theap_t* theap) {\n  if (!MI_PROFILE) { return NULL; }\n",
+            "void _mi_theap_profilers_check(mi_theap_t* theap) {\n",
+            "void _mi_theap_profilers_check(mi_theap_t* theap) {\n  if (!MI_PROFILE) { return; }\n",
         ),
         (
-            "size_t _mi_theap_set_profile_sample_rate(mi_theap_t* theap, size_t sample_rate) {\n",
-            "size_t _mi_theap_set_profile_sample_rate(mi_theap_t* theap, size_t sample_rate) {\n  if (!MI_PROFILE) { sample_rate = 0; }\n",
+            "  if (was_running) return true;\n",
+            "  if (!MI_PROFILE || was_running) return was_running;\n",
         ),
     ] {
         assert_eq!(

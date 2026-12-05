@@ -56,10 +56,11 @@ fn native_pprof_profiler_writes_snapshots() {
     assert!(!profiler.start(), "reattachment stops the running profiler");
     assert!(profiler.stop(), "stop the sampled start");
 
-    let mut contender = PprofProfiler::new(&base, PprofConfig::default()).unwrap();
+    let mut other = rustfs_mimalloc_sys::mi_profiler_t::default();
+    // SAFETY: The table stays live on this thread until it is detached below.
     assert!(
-        !unsafe { contender.attach() },
-        "an occupied slot rejects another profiler"
+        unsafe { rustfs_mimalloc_sys::mi_profile(&mut other) },
+        "a second profiler can share the main subprocess"
     );
 
     let subproc = unsafe { rustfs_mimalloc_sys::mi_subproc_new() };
@@ -69,29 +70,16 @@ fn native_pprof_profiler_writes_snapshots() {
     custom.detach();
     assert!(!custom.stop(), "detach also stops native sampling");
     assert!(
-        !unsafe { contender.attach() },
-        "custom detach preserves the main attachment"
-    );
-    assert!(
         unsafe { custom.attach_subproc(subproc) },
         "custom slot is available after detach"
     );
-    assert!(
-        !unsafe { custom.attach() },
-        "retarget to an occupied main slot fails"
-    );
+    assert!(unsafe { custom.attach() }, "retarget to main");
     assert!(
         unsafe { custom.attach_subproc(subproc) },
-        "failed retarget released the prior slot"
+        "retarget back to the custom subprocess"
     );
     drop(custom);
-    // A failed retarget must not have recorded the main slot: if Drop had
-    // detached it, the profiler's registration would be gone and this
-    // contender could take the slot.
-    assert!(
-        !unsafe { contender.attach() },
-        "failed retarget preserves the profiler's main attachment"
-    );
+    let mut contender = PprofProfiler::new(&base, PprofConfig::default()).unwrap();
     assert!(
         unsafe { contender.attach_subproc(subproc) },
         "Drop detaches the custom subprocess"
@@ -101,8 +89,8 @@ fn native_pprof_profiler_writes_snapshots() {
 
     drop(profiler);
     assert!(
-        unsafe { contender.attach() },
-        "Drop releases the main registration"
+        unsafe { rustfs_mimalloc_sys::mi_profile_detach(&mut other) },
+        "retarget and Drop preserve the other main registration"
     );
     drop(contender);
 

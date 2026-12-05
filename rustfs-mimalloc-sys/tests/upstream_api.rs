@@ -54,13 +54,13 @@ unsafe extern "C" fn snapshot(profiler: *mut mi_profiler_t) {
 fn test_profiler() -> Profiler {
     Profiler {
         hooks: mi_profiler_t {
-            reserved: std::ptr::null_mut(),
             sample_data_size: 8,
             initial_sample_rate: 1,
+            use_fixed_sample_rate: true,
             on_alloc: Some(allocated),
             on_free: Some(freed),
-            on_realloc_inplace: None,
             on_snapshot: Some(snapshot),
+            ..mi_profiler_t::default()
         },
         allocations: AtomicUsize::new(0),
         frees: AtomicUsize::new(0),
@@ -726,6 +726,8 @@ fn main() {
         no_profile_ignores_automatic_profile_startup();
     }
     header_and_runtime_versions_agree();
+    profiler_versions_and_targeted_detach_match_upstream();
+    usdt_profiler_symbols_link();
     qsbr_constructor_is_linked_but_requires_a_runtime_adapter();
     deleted_context_preserves_blocks_and_resets_the_default();
     foreign_abandon_requires_a_quiescent_owner();
@@ -750,4 +752,62 @@ fn main() {
     profiler_reaches_new_heaps_and_workers_without_recursive_samples();
     pprof_snapshot_matches_build_sampling_mode();
     println!("upstream API integration checks passed");
+}
+
+fn profiler_versions_and_targeted_detach_match_upstream() {
+    let mut first = test_profiler();
+    let mut second = test_profiler();
+    let mut incompatible = mi_profiler_t {
+        version: MI_PROFILE_VERSION - 1,
+        ..mi_profiler_t::default()
+    };
+    // SAFETY: All three tables stay at fixed addresses through detachment.
+    // This serial harness owns the heap and completes all callbacks here.
+    unsafe {
+        let heap = mi_heap_new();
+        assert!(!heap.is_null());
+        assert!(!mi_heap_profile(heap, &mut incompatible));
+        assert!(mi_heap_profile(heap, &mut first.hooks));
+        assert!(mi_heap_profile(heap, &mut second.hooks));
+        assert!(!mi_heap_profile(heap, &mut first.hooks));
+        mi_profiler_start(&mut first.hooks);
+        mi_profiler_start(&mut second.hooks);
+        for _ in 0..2048 {
+            let ptr = mi_heap_malloc(heap, 64 * 1024);
+            assert!(!ptr.is_null());
+            mi_free(ptr);
+        }
+        let first_count = first.allocations.load(Ordering::Relaxed);
+        let second_count = second.allocations.load(Ordering::Relaxed);
+        assert_eq!(first_count > 0, MI_PROFILE_ENABLED);
+        assert_eq!(second_count, first_count);
+        mi_profiler_stop(&mut first.hooks);
+        assert!(mi_heap_profile_detach(heap, &mut first.hooks));
+        assert!(!mi_heap_profile_detach(heap, &mut first.hooks));
+        let ptr = mi_heap_malloc(heap, 64 * 1024);
+        assert!(!ptr.is_null());
+        mi_free(ptr);
+        assert_eq!(first.allocations.load(Ordering::Relaxed), first_count);
+        assert_eq!(
+            second.allocations.load(Ordering::Relaxed),
+            second_count + usize::from(MI_PROFILE_ENABLED)
+        );
+        mi_profiler_stop(&mut second.hooks);
+        assert!(mi_heap_profile_detach(heap, &mut second.hooks));
+        mi_heap_delete(heap);
+    }
+}
+
+fn usdt_profiler_symbols_link() {
+    // SAFETY: The handle stays local and is never attached to a heap.
+    unsafe {
+        let profiler = mi_usdt_profiler_new(0);
+        if !MI_PROFILE_ENABLED {
+            assert!(profiler.is_null(), "no_profile must disable USDT sampling");
+        }
+        if !profiler.is_null() {
+            assert_eq!((*profiler).version, MI_PROFILE_VERSION);
+            mi_usdt_profiler_delete(profiler);
+        }
+    }
 }
