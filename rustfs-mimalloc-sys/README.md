@@ -116,9 +116,12 @@ Rust's unsuffixed declarations continue to call the original symbols.
 `mi_heap_get_theap` obtains the calling thread's context and
 `mi_theap_get_heap` returns its borrowed parent heap.
 
-Version 0.8.0 adopts the native profiler ABI v2. Initialize raw hook
-tables with `mi_profiler_t::default()` before assigning callbacks and
-sampling parameters. Upstream accepts up to four profilers per heap or
+Version 0.8.0 adopts the native profiler ABI v2 and changes the public hook
+table layout. Initialize raw hook tables with `mi_profiler_t::default()`
+before assigning callbacks and sampling parameters. Rebuild native
+consumers against the matching `mimalloc-profile.h`. The
+[0.7.7 compatibility release](https://github.com/houseme/rustfs-mimalloc/releases/tag/v0.7.7)
+keeps the previous layout. Upstream accepts up to four profilers per heap or
 subprocess by default. Pass the attached pointer to a detach call to
 remove just that profiler, then quiesce its callbacks before freeing its
 state. Linux x86-64 and arm64 builds can expose sampled-allocation USDT
