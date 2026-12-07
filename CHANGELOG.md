@@ -21,6 +21,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 - Pin mimalloc dev3 to `2489e253` (C version 30703). Inherit the full-page
   policy for small over-aligned singleton allocations and simplified native
   tracking of huge OS pages.
+- Refresh the dependency lockfile and raise the release tool's `serde_json`
+  requirement to 1.0.157.
 
 ### Fixed
 
@@ -32,6 +34,10 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 - Check C and Rust statistics constants, linked version parity, and native
   aligned profiling with sampling enabled and disabled.
+- Account for page-refill sampling in the aligned profiling regression
+  when `override` populates the main heap before the test starts.
+- Exercise small singleton allocations in the aligned allocation benchmark
+  with a 24-byte request and 4 MiB alignment.
 
 ## [0.8.0] - 2026-12-06
 

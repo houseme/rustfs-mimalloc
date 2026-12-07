@@ -1,3 +1,66 @@
+# 0.8.1 upstream recheck and benchmark coverage
+
+After pulling `c383651` on 2026-12-08, dev3 still matched the `2489e253`
+submodule pin. Main3 remained at `a959ed11`, the v3.7.2 release merge.
+PRs #1535 and #1536 are already included in the pin. PR #1533 remains open.
+The tracked public headers and official Rust source have zero changes from
+the previous 0.8.1 audit. The C version remains 30703. The official Rust
+allocator, heap, arena, and build code still match between main3 and dev3.
+The difference in the official sys binding is the numeric version constant.
+[Upstream comparison](https://github.com/microsoft/mimalloc/compare/2489e253aa8ecf8b4d7dc4b80cf701edf600b599...dev3),
+[official Rust source](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust),
+[#1530](https://github.com/microsoft/mimalloc/pull/1530),
+[#1535](https://github.com/microsoft/mimalloc/pull/1535),
+[#1536](https://github.com/microsoft/mimalloc/pull/1536),
+[#1533](https://github.com/microsoft/mimalloc/pull/1533)
+
+## Performance follow-up
+
+- The aligned allocation benchmark only covered up to 4 KiB alignment.
+  It now exercises a 24-byte request with 4 MiB alignment to reach the
+  native singleton path. The existing case IDs and layouts provide controls.
+  The new case measures the same-thread allocation/free pair.
+- `cross_thread_free_batch` times producer allocation, the two zero-capacity
+  channel rendezvous, the consumer's first-byte read and the remote free
+  together. Time consumer free and `mi_collect(false)` independently to
+  distinguish batching from handoff costs. Record the producer's next reuse
+  and committed memory under scattered frees and idle consumers.
+- `live::remove` probes the hash table twice for a tracked pointer while
+  holding the shard mutex. `HashMap::entry` can retrieve and remove an
+  occupied entry in one probe while respecting the `reallocating` bit. Keep
+  the membership count update under the same lock. Compare tracked frees
+  separately from untracked frees that pass the membership filter.
+- Periodic report timing starts before `mappings::collect` and includes
+  pprof encoding. Measure loader snapshots and address matching separately
+  from protobuf work before targeting encoding. On Linux, repeated reports
+  can already reuse verified ELF segment offsets. Preserve fresh loaded-image
+  identity so remapping or unloading yields correct profiles.
+
+The existing allocation wrapper dispatches directly to the native fast
+path for ordinary layouts. Reusable statistics buffers and cached per-thread
+heap handles are already exposed for callers that can retain them.
+
+## Override regression and verification
+
+The baseline aligned profiling test assumed that the first small request
+would always sample. With `override`, initialization can populate the main
+heap before attachment, so fast sampling can defer accounting until a page
+refill. The test now retains a bounded number of unsampled blocks to reach
+a refill and checks the callback pointer, requested size and matching free
+for the returned sample. A temporary candidate that native code frees during
+alignment has its own callback pair.
+[Linux baseline log](https://github.com/houseme/rustfs-mimalloc/actions/runs/47887477354/job/146868494479),
+[macOS baseline log](https://github.com/houseme/rustfs-mimalloc/actions/runs/47887477354/job/146868494651),
+[macOS secure/debug baseline log](https://github.com/houseme/rustfs-mimalloc/actions/runs/47887477354/job/146868494766)
+
+The full workspace passed on macOS arm64 with `override` and with all
+features in release mode. Linux arm64 passed the raw upstream API suite
+under `override` and `override,no_profile`. API inventory, ABI controls,
+the aligned and cross-thread benchmark smoke tests, and upstream C arena,
+profile and pprof tests passed. Performance deltas remain unmeasured.
+
+---
+
 # 0.8.1 aligned allocation and profiling review
 
 `git pull --ff-only` confirmed project base `5f27a0a` at 0.8.0. The

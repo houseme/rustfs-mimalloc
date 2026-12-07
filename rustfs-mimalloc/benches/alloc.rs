@@ -42,9 +42,18 @@ fn bench_alloc_dealloc(c: &mut Criterion) {
 
 fn bench_aligned_alloc(c: &mut Criterion) {
     let mut group = c.benchmark_group("aligned_alloc");
-    for align in [8, 64, 256, 1024, 4096] {
-        group.bench_with_input(BenchmarkId::new("mimalloc", align), &align, |b, &align| {
-            let layout = Layout::from_size_align(128, align).unwrap();
+    let cases = [
+        ("mimalloc", 128, 8),
+        ("mimalloc", 128, 64),
+        ("mimalloc", 128, 256),
+        ("mimalloc", 128, 1024),
+        ("mimalloc", 128, 4096),
+        // This alignment exceeds the native page over-allocation limit.
+        ("mimalloc_singleton", 24, 4 * 1024 * 1024),
+    ];
+    for (name, size, align) in cases {
+        let layout = Layout::from_size_align(size, align).unwrap();
+        group.bench_function(BenchmarkId::new(name, align), |b| {
             b.iter(|| unsafe {
                 let ptr = std::alloc::alloc(layout);
                 assert!(!ptr.is_null());

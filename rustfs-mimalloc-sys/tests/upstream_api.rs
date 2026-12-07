@@ -764,7 +764,10 @@ fn main() {
 
 fn aligned_profiler_callbacks_report_the_user_pointer_and_size() {
     let mut profiler = test_profiler();
-    let expected_samples = usize::from(MI_PROFILE_ENABLED);
+    let attempts = if MI_PROFILE_ENABLED { 2048 } else { 1 };
+    // Allocate scratch space before attaching the main-heap profiler, since
+    // override can route Rust's system allocations through that heap.
+    let mut unsampled = Vec::with_capacity(attempts);
     // SAFETY: This serial harness keeps the profiler at a fixed address
     // until detachment and frees each block after checking it.
     unsafe {
@@ -777,34 +780,55 @@ fn aligned_profiler_callbacks_report_the_user_pointer_and_size() {
         mi_profiler_start(&mut profiler.hooks);
 
         for (size, alignment, offset) in [(24, 64, 0), (257, 4096, 1), (24, 4 << 20, 0)] {
-            let allocs = profiler.allocations.load(Ordering::Relaxed);
+            let mut sampled = false;
+            for _ in 0..attempts {
+                let allocs = profiler.allocations.load(Ordering::Relaxed);
+                let frees = profiler.frees.load(Ordering::Relaxed);
+                let ptr = mi_heap_zalloc_aligned_at(heap, size, alignment, offset);
+                assert!(!ptr.is_null());
+                assert_eq!((ptr.addr() + offset) % alignment, 0);
+                assert!(mi_usable_size(ptr) >= size);
+                assert!(
+                    std::slice::from_raw_parts(ptr.cast::<u8>(), size)
+                        .iter()
+                        .all(|&byte| byte == 0)
+                );
+
+                let alloc_callbacks = profiler.allocations.load(Ordering::Relaxed) - allocs;
+                let freed_during_alloc = profiler.frees.load(Ordering::Relaxed) - frees;
+                assert!(freed_during_alloc <= alloc_callbacks);
+                assert!(MI_PROFILE_ENABLED || alloc_callbacks == 0);
+                if alloc_callbacks != 0 {
+                    assert_eq!(profiler.last_size.load(Ordering::Relaxed), size);
+                }
+                // The fast sampler can defer accounting until a page refill.
+                // Keep unsampled blocks live so reuse cannot stall it.
+                // A sampled alignment candidate freed inside the native call
+                // also does not account for the returned block.
+                if alloc_callbacks == freed_during_alloc {
+                    unsampled.push(ptr);
+                    continue;
+                }
+                assert_eq!(alloc_callbacks - freed_during_alloc, 1);
+                assert_eq!(profiler.last_alloc.load(Ordering::Relaxed), ptr);
+                mi_free(ptr);
+                assert_eq!(
+                    profiler.frees.load(Ordering::Relaxed) - frees,
+                    alloc_callbacks
+                );
+                assert_eq!(profiler.last_free.load(Ordering::Relaxed), ptr);
+                sampled = true;
+                break;
+            }
             let frees = profiler.frees.load(Ordering::Relaxed);
-            let ptr = mi_heap_zalloc_aligned_at(heap, size, alignment, offset);
-            assert!(!ptr.is_null());
-            assert_eq!((ptr.addr() + offset) % alignment, 0);
-            assert!(mi_usable_size(ptr) >= size);
-            assert!(
-                std::slice::from_raw_parts(ptr.cast::<u8>(), size)
-                    .iter()
-                    .all(|&byte| byte == 0)
-            );
+            for ptr in unsampled.drain(..) {
+                mi_free(ptr);
+            }
+            assert_eq!(profiler.frees.load(Ordering::Relaxed), frees);
             assert_eq!(
-                profiler.allocations.load(Ordering::Relaxed) - allocs,
-                expected_samples,
+                sampled, MI_PROFILE_ENABLED,
                 "size={size}, alignment={alignment}, offset={offset}"
             );
-            if MI_PROFILE_ENABLED {
-                assert_eq!(profiler.last_alloc.load(Ordering::Relaxed), ptr);
-                assert_eq!(profiler.last_size.load(Ordering::Relaxed), size);
-            }
-            mi_free(ptr);
-            assert_eq!(
-                profiler.frees.load(Ordering::Relaxed) - frees,
-                expected_samples
-            );
-            if MI_PROFILE_ENABLED {
-                assert_eq!(profiler.last_free.load(Ordering::Relaxed), ptr);
-            }
         }
 
         mi_profiler_stop(&mut profiler.hooks);
