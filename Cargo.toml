@@ -35,7 +35,7 @@ anyhow = "1.0.105"
 flate2 = "1.1.11"
 regex = "1.13.2"
 rustls = { version = "0.23.48", default-features = false, features = ["ring"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha2 = "0.11.3"
 shlex = "2.0.1"
 syn = { version = "3.0.10", features = ["full"] }
