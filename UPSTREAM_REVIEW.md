@@ -1,3 +1,80 @@
+# 0.8.1 aligned allocation and profiling review
+
+`git pull --ff-only` confirmed project base `5f27a0a` at 0.8.0. The
+workspace had no pending changelog sections. The 0.8.1 entries are in the
+shared changelog.
+
+## Upstream history and API
+
+- Microsoft main3 remains at `a959ed11`, the v3.7.2 release merge in #1530.
+  The compiler-warning fix #1535 and WASI/CPython fix #1536 are already
+  ancestors of the previous dev3 pin. The Linux guard regions PR #1533 is
+  open as of 2026-12-08. [#1530](https://github.com/microsoft/mimalloc/pull/1530),
+  [#1535](https://github.com/microsoft/mimalloc/pull/1535),
+  [#1536](https://github.com/microsoft/mimalloc/pull/1536),
+  [#1533](https://github.com/microsoft/mimalloc/pull/1533)
+- The new pin adds 13 direct dev3 commits. The changes simplify memory-kind
+  tracking, apply the full-page policy to small over-aligned singletons,
+  and preserve the returned pointer and requested size in aligned profiler
+  samples. Allocation and free callbacks now agree on the sampled pointer.
+  Singleton construction can place an aligned payload after an internal
+  prefix. The public aligned-at API still rejects nonzero offsets above
+  its over-allocation alignment limit.
+  [Native comparison](https://github.com/microsoft/mimalloc/compare/8dc997f048c66dedf30d46904e334b180d121595...2489e253aa8ecf8b4d7dc4b80cf701edf600b599)
+- The existing pin and the new dev3 snapshot have identical `contrib/rust`
+  trees. Compared with main3, dev3 changes the official Rust package
+  versions, README version examples and `MI_MALLOC_VERSION`. The bundled
+  allocator still reports 30703. The public C headers add
+  `MI_BIN_SINGLETON` and retain `MI_BIN_HUGE` as an alias for bin 73.
+  The stats structure keeps the same array lengths and version. The API
+  inventory and ABI projection confirm the existing function and profiler
+  surfaces. The sys crate now exports the three constants.
+  [Official Rust bindings](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust)
+
+## Performance review
+
+1. Compare the dev3 pins on small over-aligned blocks and aligned sampled
+   allocations. `src/alloc/alloc-aligned.c` now carries the original
+   request into the sampler, and `src/alloc/page.c` changes when small
+   singletons enter the full-page path. Measure allocate and remote-free
+   p99, time to reuse, committed bytes and RSS for small and large requests,
+   with profiling off, with pprof, and with pprof plus USDT. Use ordinary
+   aligned allocation as a control. Existing aligned benchmarks mostly
+   time immediate same-thread frees.
+2. Measure the Rust live-tracker membership filter before changing its
+   width. At the default cap, 16,384 tracked pointers across 64 shards give
+   about 256 entries per shard. With uniformly distributed hashes, roughly
+   98% of the 64 bits would be set, so many untracked frees can enter the
+   mutex path in `rustfs-mimalloc-profiling/src/profiler/live.rs`. Measure
+   occupancy, lock entries and p99 free latency at several sampling rates.
+   Compare wider filters or a single hash-table probe for admitted removals,
+   preserving realloc reservations and the exact membership counts.
+3. Benchmark sized native zeroing for `Allocator::grow_zeroed` again using
+   the new pin. `rustfs-mimalloc/src/allocator.rs` uses realloc plus explicit
+   tail clearing. Compare in-place growth, moved growth, different alignment
+   and close size classes. Any `MiMallocExcess` candidate must initialize the
+   full returned extent and keep fitting-layout semantics. The existing
+   `GlobalAlloc` alignment dispatch already calls the native fast path directly.
+4. Evaluate a typed stats snapshot for frequent metrics scrapes.
+   `stats_json_into()` reuses caller storage, and the native path still
+   formats each statistics bin. The existing C `mi_stats_get` family can
+   supply counters directly. Compare scrape CPU and latency, and verify
+   `mi_stats_t` size and version before exposing a Rust snapshot type.
+
+Throughput and memory-footprint deltas between the pins remain unmeasured.
+
+## Verification
+
+On macOS arm64 with stable Rust 1.100.1, workspace tests passed with default
+features, `secure,debug`, `no_profile`, `secure,debug,no_profile`, and all
+features in release mode. The isolated profiling providers, allocator
+benchmark smoke tests, and nine focused upstream C tests passed. The API
+inventory checked 197 Rust functions and 46 option IDs. The ABI projection
+checked 188 signatures, nine callbacks, and three C layouts. Formatting,
+Clippy, rustdoc, and the shared 0.8.1 version check passed.
+
+---
+
 # 0.8.0 native batching and profiler ABI review — 2026-12-06
 
 `git pull --ff-only` confirmed project base `9aa8e45` at v0.7.6.

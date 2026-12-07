@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/rustfs-mimalloc-sys/badge.svg)](https://docs.rs/rustfs-mimalloc-sys)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE)
 
-Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `8dc997f0` (C version 30703).
+Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `2489e253` (C version 30703).
 
 For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/rustfs-mimalloc).
 
@@ -94,6 +94,8 @@ This crate vendors the mimalloc V3 C source and compiles it via the `cc` crate. 
 - Raw error, output and deferred-free callback registration APIs
 - Subprocess JSON and text statistics, per-heap text statistics, heap-to-subprocess
   statistics merging and statistics bin sizes
+- Compile-time `MI_MALLOC_VERSION` from the bundled C header and the statistics
+  bin index `MI_BIN_SINGLETON` (`MI_BIN_HUGE` is its compatibility alias)
 - Offset-aligned allocation families (`mi_{malloc,zalloc,calloc,realloc,rezalloc,recalloc}_aligned_at`
   and their `mi_heap_*` variants) for payload-after-header layouts
 - Subprocess lifecycle and visiting (`mi_subproc_{main,current,new,destroy,add_current_thread,visit_heaps}`)

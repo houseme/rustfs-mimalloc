@@ -8,6 +8,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is the shared changelog for `rustfs-mimalloc-sys`, `rustfs-mimalloc`,
 and `rustfs-mimalloc-profiling`, which share one release version.
 
+## [0.8.1] - 2026-12-08
+
+### Added
+
+- Export the bundled C header's `MI_MALLOC_VERSION`, plus
+  `MI_BIN_SINGLETON` and its compatibility alias `MI_BIN_HUGE` in
+  `rustfs-mimalloc-sys`.
+
+### Changed
+
+- Pin mimalloc dev3 to `2489e253` (C version 30703). Inherit the full-page
+  policy for small over-aligned singleton allocations and simplified native
+  tracking of huge OS pages.
+
+### Fixed
+
+- Native profiling reports the user-facing pointer and requested size for
+  offset-aligned, promoted size-class and over-aligned singleton allocations.
+  Allocation and free callbacks use the same pointer.
+
+### Validation
+
+- Check C and Rust statistics constants, linked version parity, and native
+  aligned profiling with sampling enabled and disabled.
+
 ## [0.8.0] - 2026-12-06
 
 ### Breaking changes

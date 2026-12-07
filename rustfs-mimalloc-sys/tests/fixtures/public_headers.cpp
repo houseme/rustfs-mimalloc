@@ -1,5 +1,9 @@
 #include "mimalloc/qsbr.h"
+#include "mimalloc-stats.h"
 #include <cerrno>
+
+static_assert(MI_BIN_SINGLETON == RUST_MI_BIN_SINGLETON, "statistics bin differs from Rust");
+static_assert(MI_BIN_HUGE == RUST_MI_BIN_HUGE, "legacy statistics bin differs from Rust");
 
 static int last_error;
 extern "C" void on_error(int code, void*) { last_error = code; }

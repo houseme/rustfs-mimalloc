@@ -1,6 +1,6 @@
 //! Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3.
 //!
-//! Pinned to upstream dev3 commit `8dc997f0` (C version 30703).
+//! Pinned to upstream dev3 commit `2489e253` (C version 30703).
 //!
 //! For a safe wrapper, use the `rustfs-mimalloc` crate.
 //!
@@ -46,6 +46,12 @@ pub type size_t = usize;
 
 // ── Constants ──────────────────────────────────────────────────────────────
 
+/// Numeric mimalloc version from the bundled C header.
+pub const MI_MALLOC_VERSION: c_int = match c_int::from_str_radix(env!("MIMALLOC_VERSION"), 10) {
+    Ok(version) => version,
+    Err(_) => panic!("mimalloc build supplied an invalid version"),
+};
+
 /// Whether this build supports allocation profiling (independent of whether
 /// a profiler has been enabled at runtime).
 pub const MI_PROFILE_ENABLED: bool = !cfg!(feature = "no_profile");
@@ -55,6 +61,12 @@ pub const MI_SMALL_WSIZE_MAX: size_t = 128;
 
 /// Maximum byte size for mimalloc's small allocation fast path.
 pub const MI_SMALL_SIZE_MAX: size_t = MI_SMALL_WSIZE_MAX * core::mem::size_of::<size_t>();
+
+/// Statistics bin for pages holding a single block, including small
+/// over-aligned allocations promoted to a singleton page.
+pub const MI_BIN_SINGLETON: size_t = 73;
+/// Compatibility name for [`MI_BIN_SINGLETON`].
+pub const MI_BIN_HUGE: size_t = MI_BIN_SINGLETON;
 
 /// Maximum user data bytes stored inline with a sampled profiling allocation.
 pub const MI_PROFILE_SAMPLE_DATA_MAX_SIZE: size_t = 1024;

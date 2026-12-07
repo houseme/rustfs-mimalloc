@@ -10,7 +10,7 @@ High-performance [mimalloc](https://github.com/microsoft/mimalloc) V3 global all
 
 ## Overview
 
-`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.3 development snapshot, commit `8dc997f0`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
+`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.3 development snapshot, commit `2489e253`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
 
 Release notes for all three crates are maintained in [CHANGELOG.md](CHANGELOG.md).
 
@@ -27,6 +27,8 @@ Repository maintenance and release validation use the unpublished Rust
 - **Issue-informed** — addresses [40+ known issues](https://github.com/purpleprotocol/mimalloc_rust/issues) from the reference implementation
 
 ## Quick Start
+
+The crates.io examples use the published 0.8.0 release. This repository contains the 0.8.1 source.
 
 ```toml
 [dependencies]
@@ -178,7 +180,7 @@ for small allocations with a larger alignment.
 
 ### Upstream APIs and migration
 
-The submodule pins dev3 commit `8dc997f0`, a v3.7.3 development snapshot after
+The submodule pins dev3 commit `2489e253`, a v3.7.3 development snapshot after
 official release v3.7.2. Its numeric C version is **30703**. The pin
 includes thread-heap teardown fixes, collection from threads without a heap
 context, and more consistent heap statistics during teardown and merging.
@@ -191,11 +193,14 @@ when direct OS allocation is disabled.
 The current pin also batches eligible cross-thread frees and supports
 multiple native profilers with independent detachment. Raw profiling
 tables use the v2 layout and `MI_PROFILE_VERSION` starting in 0.8.0.
+Aligned allocation samples report the returned pointer and requested size.
+Statistics group single-block pages under `MI_BIN_SINGLETON`, including
+over-aligned small requests. `MI_BIN_HUGE` remains a compatibility alias.
 Use `rezalloc_sized` or `rezalloc_aligned_sized` on `MiMalloc`, `Heap`
 and `ThreadHeap` to preserve an explicit prefix and zero growth, even
 from an ordinary allocation. The sys crate also exposes element-count and
 offset-aligned variants and the thread-heap parent lookup.
-[Pinned source](https://github.com/microsoft/mimalloc/commit/8dc997f048c66dedf30d46904e334b180d121595)
+[Pinned source](https://github.com/microsoft/mimalloc/commit/2489e253aa8ecf8b4d7dc4b80cf701edf600b599)
 
 Use `MiMalloc::malloc_with_usable_size`, `zalloc_with_usable_size` or
 `realloc_aligned_with_usable_size` when a buffer needs its usable capacity
@@ -451,7 +456,7 @@ let heap = heap::Heap::new_in_arena(arena).expect("failed to create heap");
 
 | Aspect | `rustfs-mimalloc` | `mimalloc` crate |
 |--------|-------------------|-------------------|
-| mimalloc version | V3 only (v3.7.3 development, `8dc997f0`) | V2/V3 (configurable) |
+| mimalloc version | V3 only (v3.7.3 development, `2489e253`) | V2/V3 (configurable) |
 | Alignment | Layout-aware native dispatch | Conditional |
 | TLS model | Configurable | Forced `initial-exec` |
 | Stats API | JSON + text + struct | JSON only |

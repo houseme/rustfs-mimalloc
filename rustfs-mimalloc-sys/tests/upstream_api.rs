@@ -1,11 +1,14 @@
 use rustfs_mimalloc_sys::*;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 #[repr(C)]
 struct Profiler {
     hooks: mi_profiler_t,
     allocations: AtomicUsize,
     frees: AtomicUsize,
+    last_alloc: AtomicPtr<c_void>,
+    last_free: AtomicPtr<c_void>,
+    last_size: AtomicUsize,
     snapshots: AtomicUsize,
     nested_once: AtomicBool,
     nested_completed: AtomicUsize,
@@ -14,14 +17,16 @@ struct Profiler {
 unsafe extern "C" fn allocated(
     profiler: *mut mi_profiler_t,
     _: *mut mi_profiler_sample_data_t,
-    _: *mut c_void,
-    _: usize,
+    ptr: *mut c_void,
+    requested_size: usize,
     _: usize,
     _: u64,
     heap: *mut mi_heap_t,
 ) -> usize {
     let profiler = unsafe { &*profiler.cast::<Profiler>() };
     profiler.allocations.fetch_add(1, Ordering::Relaxed);
+    profiler.last_alloc.store(ptr, Ordering::Relaxed);
+    profiler.last_size.store(requested_size, Ordering::Relaxed);
     if profiler.nested_once.swap(false, Ordering::Relaxed) {
         // A bounded nested allocation detects reentrancy without an unbounded
         // recursion failure. It must not produce another profiler callback.
@@ -38,12 +43,12 @@ unsafe extern "C" fn allocated(
 unsafe extern "C" fn freed(
     profiler: *mut mi_profiler_t,
     _: *mut mi_profiler_sample_data_t,
-    _: *mut c_void,
+    ptr: *mut c_void,
     _: *mut mi_heap_t,
 ) {
-    unsafe { &*profiler.cast::<Profiler>() }
-        .frees
-        .fetch_add(1, Ordering::Relaxed);
+    let profiler = unsafe { &*profiler.cast::<Profiler>() };
+    profiler.frees.fetch_add(1, Ordering::Relaxed);
+    profiler.last_free.store(ptr, Ordering::Relaxed);
 }
 unsafe extern "C" fn snapshot(profiler: *mut mi_profiler_t) {
     unsafe { &*profiler.cast::<Profiler>() }
@@ -64,6 +69,9 @@ fn test_profiler() -> Profiler {
         },
         allocations: AtomicUsize::new(0),
         frees: AtomicUsize::new(0),
+        last_alloc: AtomicPtr::new(std::ptr::null_mut()),
+        last_free: AtomicPtr::new(std::ptr::null_mut()),
+        last_size: AtomicUsize::new(0),
         snapshots: AtomicUsize::new(0),
         nested_once: AtomicBool::new(false),
         nested_completed: AtomicUsize::new(0),
@@ -219,10 +227,7 @@ fn pprof_snapshot_matches_build_sampling_mode() {
 }
 
 fn header_and_runtime_versions_agree() {
-    assert_eq!(
-        unsafe { mi_version() }.to_string(),
-        env!("MIMALLOC_VERSION")
-    );
+    assert_eq!(unsafe { mi_version() }, MI_MALLOC_VERSION);
 }
 
 fn qsbr_constructor_is_linked_but_requires_a_runtime_adapter() {
@@ -662,6 +667,8 @@ fn official_statistics_exports_link() {
             assert!(calls > 0);
         }
         assert!(mi_stats_get_bin_size(1) > 0);
+        assert_eq!(MI_BIN_HUGE, MI_BIN_SINGLETON);
+        assert_eq!(mi_stats_get_bin_size(MI_BIN_SINGLETON + 1), 0);
         assert_eq!(mi_stats_get_bin_size(usize::MAX), 0);
         mi_free(ptr);
         mi_heap_delete(heap);
@@ -749,9 +756,60 @@ fn main() {
     #[cfg(all(feature = "override", not(target_os = "windows")))]
     override_routes_system_allocations_to_mimalloc();
     profiler_callbacks_match_upstream_abi();
+    aligned_profiler_callbacks_report_the_user_pointer_and_size();
     profiler_reaches_new_heaps_and_workers_without_recursive_samples();
     pprof_snapshot_matches_build_sampling_mode();
     println!("upstream API integration checks passed");
+}
+
+fn aligned_profiler_callbacks_report_the_user_pointer_and_size() {
+    let mut profiler = test_profiler();
+    let expected_samples = usize::from(MI_PROFILE_ENABLED);
+    // SAFETY: This serial harness keeps the profiler at a fixed address
+    // until detachment and frees each block after checking it.
+    unsafe {
+        // Starting a profiler synchronizes the current context of the main
+        // heap immediately. Other heaps pick up the registration lazily.
+        let heap = mi_heap_main();
+        assert!(!heap.is_null());
+        mi_free(mi_heap_malloc(heap, 64));
+        assert!(mi_heap_profile(heap, &mut profiler.hooks));
+        mi_profiler_start(&mut profiler.hooks);
+
+        for (size, alignment, offset) in [(24, 64, 0), (257, 4096, 1), (24, 4 << 20, 0)] {
+            let allocs = profiler.allocations.load(Ordering::Relaxed);
+            let frees = profiler.frees.load(Ordering::Relaxed);
+            let ptr = mi_heap_zalloc_aligned_at(heap, size, alignment, offset);
+            assert!(!ptr.is_null());
+            assert_eq!((ptr.addr() + offset) % alignment, 0);
+            assert!(mi_usable_size(ptr) >= size);
+            assert!(
+                std::slice::from_raw_parts(ptr.cast::<u8>(), size)
+                    .iter()
+                    .all(|&byte| byte == 0)
+            );
+            assert_eq!(
+                profiler.allocations.load(Ordering::Relaxed) - allocs,
+                expected_samples,
+                "size={size}, alignment={alignment}, offset={offset}"
+            );
+            if MI_PROFILE_ENABLED {
+                assert_eq!(profiler.last_alloc.load(Ordering::Relaxed), ptr);
+                assert_eq!(profiler.last_size.load(Ordering::Relaxed), size);
+            }
+            mi_free(ptr);
+            assert_eq!(
+                profiler.frees.load(Ordering::Relaxed) - frees,
+                expected_samples
+            );
+            if MI_PROFILE_ENABLED {
+                assert_eq!(profiler.last_free.load(Ordering::Relaxed), ptr);
+            }
+        }
+
+        mi_profiler_stop(&mut profiler.hooks);
+        assert!(mi_heap_profile_detach(heap, &mut profiler.hooks));
+    }
 }
 
 fn profiler_versions_and_targeted_detach_match_upstream() {

@@ -281,6 +281,14 @@ fn public_headers_compile_independently_and_cpp_resolves_c_symbols() {
         let binary = directory.join("link");
         let mut command = Command::new("c++");
         command
+            .arg(format!(
+                "-DRUST_MI_BIN_SINGLETON={}",
+                rustfs_mimalloc_sys::MI_BIN_SINGLETON
+            ))
+            .arg(format!(
+                "-DRUST_MI_BIN_HUGE={}",
+                rustfs_mimalloc_sys::MI_BIN_HUGE
+            ))
             .args(["-std=c++11", "-I"])
             .arg(include)
             .arg(source)
