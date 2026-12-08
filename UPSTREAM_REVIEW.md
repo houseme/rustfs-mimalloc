@@ -1,3 +1,63 @@
+# 0.8.1 Windows TLS refresh
+
+After pulling `eb75c15`, the submodule advances from `2489e253` to
+`524664ed` on dev3. The C version remains 30703. The range has two direct
+commits. `cdac5422` moves two allocator-local variables to Win32 TLS when
+the default Windows TLS model is selected, covering MinGW's reported
+thread-detach issue #1538. `524664ed` adjusts upstream Alpine/QEMU CI.
+Main3 remains at the v3.7.2 merge #1530. PRs #1535 and #1536 were already
+included, and #1533 remains open.
+[Upstream comparison](https://github.com/microsoft/mimalloc/compare/2489e253aa8ecf8b4d7dc4b80cf701edf600b599...524664edb4f4724d9c50b27bea596d53253f28c8),
+[#1538](https://github.com/microsoft/mimalloc/issues/1538),
+[#1530](https://github.com/microsoft/mimalloc/pull/1530),
+[#1535](https://github.com/microsoft/mimalloc/pull/1535),
+[#1536](https://github.com/microsoft/mimalloc/pull/1536),
+[#1533](https://github.com/microsoft/mimalloc/pull/1533)
+
+The two commits add internal Win32 helpers. Public C headers and official
+Rust source have no changes in this range. The official allocator, heap,
+arena and build code still match main3. The official sys source differs
+from main3 in `MI_MALLOC_VERSION`. The binding inventory checked 197
+Rust functions and 46 option IDs. The ABI projection checked 188 native
+signatures, nine callbacks and three C layouts.
+[Official Rust source](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust)
+
+## Performance and correctness follow-up
+
+- Under the default Windows TLS model, reads of the two slots now go
+  through the thread environment block. The code tries the 64 direct
+  slots first and reads the expansion array when necessary. With emulated
+  TLS forced at compile time, the old x86 and x86-64 objects reference
+  `__emutls_get_address` and the new objects use Win32 TLS without that
+  reference. This is code generation evidence. Measure first allocation,
+  steady-state heap lookup and thread-exit p99 on native Windows with
+  direct and expansion slots before assigning an elapsed-time gain.
+- Review publication of lazily allocated Win32 key IDs under concurrent
+  first use. `src/prim/prim-tls.c` serializes creation under `key_lock`.
+  `include/mimalloc/prim/prim-tls.h` reads the shared `DWORD` outside that
+  lock. The existing default and cached theap slots use atomic indices.
+  Evaluate using the same atomic publication for these two IDs, and cover
+  concurrent first use and TLS exhaustion on a native Windows runner.
+- `cross_thread_free_batch` continues to time channel handoff alongside
+  allocator work. For short-lived worker workloads, track thread creation,
+  final detach and retained-block free separately. Keep a steady-state
+  worker control to quantify the teardown cost.
+
+## Verification
+
+The new Rust regression exercises concurrent workers that allocate through
+the default and a shared custom heap, exit with both blocks live, and leave
+the joined thread to verify and free them. The Windows GNU CI job runs the
+raw sys suite using MinGW GCC. Local checks include a Windows GNU Cargo
+check, x86 and x86-64 native object compilation, macOS workspace tests and
+ABI controls. The sys suite passed on Linux arm64 with default features
+and with `override,no_profile`. Upstream's UCRT64, MINGW64 and CLANG64 jobs
+passed. The exact shared-library/mcfgthread configuration reported in #1538
+remains unverified.
+[Upstream CI](https://github.com/microsoft/mimalloc/actions/runs/47916477195)
+
+---
+
 # 0.8.1 upstream recheck and benchmark coverage
 
 After pulling `c383651` on 2026-12-08, dev3 still matched the `2489e253`

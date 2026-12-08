@@ -341,6 +341,50 @@ fn foreign_abandon_requires_a_quiescent_owner() {
     unsafe { mi_heap_delete(heap) };
 }
 
+fn worker_exit_preserves_live_blocks_in_default_and_custom_heaps() {
+    let heap = unsafe { mi_heap_new() };
+    assert!(!heap.is_null());
+    let heap_address = heap.expose_provenance();
+
+    for _ in 0..16 {
+        let workers: [_; 4] = std::array::from_fn(|_| {
+            std::thread::spawn(move || {
+                // SAFETY: The main thread keeps the shared heap alive across
+                // all workers. Each worker owns its blocks until it exits.
+                unsafe {
+                    let heap = std::ptr::with_exposed_provenance_mut(heap_address);
+                    let blocks = [mi_malloc(73), mi_heap_malloc(heap, 129)];
+                    for (block, size) in blocks.into_iter().zip([73, 129]) {
+                        assert!(!block.is_null());
+                        assert_ne!(mi_thread_id_of(block), 0);
+                        block.cast::<u8>().write_bytes(0x5A, size);
+                    }
+                    blocks.map(|block| block.expose_provenance())
+                }
+            })
+        });
+
+        for worker in workers {
+            let blocks = worker.join().unwrap();
+            // SAFETY: The joined worker transferred ownership of both live
+            // blocks, which remain allocated after thread exit.
+            unsafe {
+                for (address, size) in blocks.into_iter().zip([73, 129]) {
+                    let block = std::ptr::with_exposed_provenance_mut::<u8>(address);
+                    assert!(
+                        std::slice::from_raw_parts(block, size)
+                            .iter()
+                            .all(|&byte| byte == 0x5A)
+                    );
+                    mi_free(block.cast());
+                }
+            }
+        }
+    }
+
+    unsafe { mi_heap_delete(heap) };
+}
+
 fn heap_lifecycle_includes_direct_os_pages() {
     unsafe {
         // Process-wide options are changed only in this serial executable,
@@ -738,6 +782,7 @@ fn main() {
     qsbr_constructor_is_linked_but_requires_a_runtime_adapter();
     deleted_context_preserves_blocks_and_resets_the_default();
     foreign_abandon_requires_a_quiescent_owner();
+    worker_exit_preserves_live_blocks_in_default_and_custom_heaps();
     heap_lifecycle_includes_direct_os_pages();
     additional_allocation_symbols_link_and_preserve_data();
     sized_reallocation_preserves_only_the_requested_prefix();

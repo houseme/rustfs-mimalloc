@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/rustfs-mimalloc-sys/badge.svg)](https://docs.rs/rustfs-mimalloc-sys)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE)
 
-Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `2489e253` (C version 30703).
+Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `524664ed` (C version 30703).
 
 For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/rustfs-mimalloc).
 
@@ -69,6 +69,10 @@ and strong random reseeding to a late CRT initializer (`.CRT$XCT`), after UCRT
 initialization. TLS process-attach runs while UCRT is still initializing; early
 allocations retain a weak bootstrap seed until the late initializer reseeds it.
 TLS thread-exit cleanup remains enabled.
+
+The default Windows TLS model uses native Win32 keys for the allocator's
+internal per-thread state, including the slots used during MinGW thread
+detach. Existing allocation and thread-heap APIs use this backend directly.
 
 ## What's Included
 

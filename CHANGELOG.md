@@ -18,7 +18,7 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
-- Pin mimalloc dev3 to `2489e253` (C version 30703). Inherit the full-page
+- Pin mimalloc dev3 to `524664ed` (C version 30703). Inherit the full-page
   policy for small over-aligned singleton allocations and simplified native
   tracking of huge OS pages.
 - Refresh the dependency lockfile and raise the release tool's `serde_json`
@@ -29,6 +29,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 - Native profiling reports the user-facing pointer and requested size for
   offset-aligned, promoted size-class and over-aligned singleton allocations.
   Allocation and free callbacks use the same pointer.
+- Use native Win32 TLS for allocator thread-local state so thread detach
+  can access it after teardown of MinGW's emulated TLS runtime.
 
 ### Validation
 
@@ -38,6 +40,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   when `override` populates the main heap before the test starts.
 - Exercise small singleton allocations in the aligned allocation benchmark
   with a 24-byte request and 4 MiB alignment.
+- Exercise worker exit with live allocations from the default and a shared
+  custom heap. Run the sys integration suite on Windows GNU in CI.
 
 ## [0.8.0] - 2026-12-06
 
