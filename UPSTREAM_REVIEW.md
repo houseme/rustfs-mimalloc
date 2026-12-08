@@ -1,3 +1,51 @@
+# 0.8.1 live reallocation review — 2026-12-09
+
+`git pull --ff-only` confirmed project base `b52b6b7`. The recorded dev3
+pin `524664ed` still matches Microsoft dev3, and main3 is still at
+`a959ed11` (v3.7.2, PR #1530). The merged PRs #1535 and #1536 are already
+included. PR #1533 remains open. On #1538 the reporter said the Win32 TLS
+change worked in their setup. The repository's Windows GNU suite passed
+on the previous project revision and covers the static Rust build.
+[dev3 comparison](https://github.com/microsoft/mimalloc/compare/524664edb4f4724d9c50b27bea596d53253f28c8...dev3),
+[#1530](https://github.com/microsoft/mimalloc/pull/1530),
+[#1535](https://github.com/microsoft/mimalloc/pull/1535),
+[#1536](https://github.com/microsoft/mimalloc/pull/1536),
+[#1533](https://github.com/microsoft/mimalloc/pull/1533),
+[reporter follow-up](https://github.com/microsoft/mimalloc/issues/1538#issuecomment-7508361666),
+[Windows GNU suite](https://github.com/houseme/rustfs-mimalloc/actions/runs/47960570961/job/147121585381)
+
+The two upstream refs have no new public C or Rust changes since the last
+audit. The main3-to-dev3 Rust delta remains limited to package and README
+versions plus the numeric C version in `contrib/rust/sys`. The local ABI
+and API checks cover the existing bindings at C version 30703.
+[Official Rust implementation](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust)
+
+## Performance review
+
+- `PendingReallocation::finish` now removes a moved block's old record
+  in one hash-table lookup while holding the shard mutex. Failed or
+  in-place reallocations still access the entry in place. An old session
+  token still exits before accessing the table. The shard membership update
+  remains under the lock, and replacement sampling happens afterward.
+- The next measurement should separate failed, in-place and moved
+  reallocations and track the cost of holding the shard lock. Record
+  p99 and sample loss at several live-set occupancies, with periodic
+  reports and cross-thread frees. The deallocation path also has a
+  candidate for reducing duplicate probes. Check allocation-free
+  behavior for membership-filter hits and full tables before changing it.
+- Simulate high direct TLS-slot occupancy in a native Windows process and
+  record the fallback frequency and first-allocation and teardown p99.
+  The upstream reporter confirmed the compatibility fix. Local throughput
+  and latency deltas remain unmeasured.
+
+The live-reallocation tests passed, including a moved allocation, failure
+under capacity pressure, and a stale move whose old address was reused in
+the next session. Default and all-feature release workspace
+tests and the two isolated release provider tests passed, alongside API,
+ABI, Clippy and rustdoc checks.
+
+---
+
 # 0.8.1 Windows TLS refresh
 
 After pulling `eb75c15`, the submodule advances from `2489e253` to

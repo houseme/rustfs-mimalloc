@@ -2324,7 +2324,6 @@ mod tests {
         HOT_ALLOCATION_STATE
             .recorder_active
             .store(true, Ordering::Release);
-        pending.finish(0, 0);
         live::record(
             100,
             stack,
@@ -2338,7 +2337,9 @@ mod tests {
             SampleWeight::for_allocation(2048, 1),
             generation,
         );
+        assert!(pending.finish(200, 4096).is_none());
         assert_eq!(live::sample_count(), 1);
+        assert_eq!(live::snapshot()[0].weighted_bytes, 2048.0);
     }
 
     #[test]

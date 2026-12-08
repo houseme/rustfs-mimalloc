@@ -23,6 +23,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   tracking of huge OS pages.
 - Refresh the dependency lockfile and raise the release tool's `serde_json`
   requirement to 1.0.157.
+- Remove a redundant hash-table lookup under the Rust profiler's shard lock
+  when a tracked allocation moves during reallocation.
 
 ### Fixed
 

@@ -246,8 +246,8 @@ impl PendingReallocation {
         if !enabled() || !session_is_current(self.generation) {
             return None;
         }
-        let entry = entries.samples.get_mut(&self.pointer)?;
         if new_pointer == 0 || new_pointer == self.pointer {
+            let entry = entries.samples.get_mut(&self.pointer)?;
             entry.reallocating = false;
             if new_pointer != 0 {
                 entry.sample.weighted_bytes = entry.sample.weighted_objects * new_size as f64;
