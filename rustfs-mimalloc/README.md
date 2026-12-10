@@ -122,7 +122,7 @@ preserve the correct free path when the original allocation was over-aligned.
 
 ### Migration from 0.5
 
-The submodule is pinned to upstream **dev3 (`524664ed`)**, with C version
+The submodule is pinned to upstream **dev3 (`54c1ee39`)**, with C version
 30703. The latest official release is v3.7.2. QSBR's experimental constructor is raw sys FFI
 and requires a host runtime adapter; ordinary builds return null/ENOSYS. It has
 no owning `Heap` wrapper. The deprecated guarded-precise control retains ID 31
@@ -130,9 +130,10 @@ and the old Rust names. Precise placement is selected by the native
 `MI_UNSAFE_GUARDED_PRECISE=1` build control. Preserve alignment requirements.
 Reclaim-on-free options now affect heaps created after configuration; use the
 environment in environment-enabled builds to configure the main heap at startup.
-Allocation helpers match this snapshot. `MiMalloc::expand` can reuse a
-block's existing capacity without moving it; padding-enabled builds can reject
-the request. `MiMalloc::rezalloc{,_aligned}`, `Heap::rezalloc{,_aligned}` and
+`MiMalloc::expand` can grow eligible pages without moving the block.
+`MiMalloc` and `Heap` expose `malloc_reserve` and `zalloc_reserve` for
+best-effort in-place growth. Resize allocations through their original heap.
+`MiMalloc::rezalloc{,_aligned}`, `Heap::rezalloc{,_aligned}` and
 `Heap::recalloc` preserve content and zero growth for originally zeroed blocks.
 Use `rezalloc_sized` or `rezalloc_aligned_sized` on `MiMalloc`, `Heap`
 or `ThreadHeap` to pass an explicit prefix length for ordinary allocations.

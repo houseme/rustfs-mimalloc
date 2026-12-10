@@ -113,7 +113,7 @@ impl MiMalloc {
     }
 
     /// Resize a block with the requested alignment and return its new usable capacity.
-    /// Failure leaves the original block valid.
+    /// The block must belong to the current default heap. Failure leaves it valid.
     /// Word-aligned blocks can obtain capacity directly from native reallocation.
     ///
     /// # Safety
@@ -176,18 +176,40 @@ impl MiMalloc {
         unsafe { rustfs_mimalloc_sys::mi_good_size(size) }
     }
 
-    /// Resize within a block's existing usable capacity without moving it.
+    /// Resize a block without moving it. Eligible single-block pages can grow
+    /// beyond their current usable capacity when native in-place growth succeeds.
     ///
     /// Returns `ptr` on success or null on failure. Failure leaves the original
-    /// allocation valid. Builds with upstream padding enabled always fail.
+    /// allocation valid.
     /// This does not initialize newly exposed bytes.
     ///
     /// # Safety
     /// `ptr` must be null or a live mimalloc allocation exclusively owned by
-    /// the caller. Its original alignment and deallocation contract still apply.
+    /// the caller. Preserve its alignment and use the resized allocation's
+    /// size if freeing it with a sized free API.
     #[inline]
     pub unsafe fn expand(ptr: *mut u8, new_size: usize) -> *mut u8 {
         unsafe { rustfs_mimalloc_sys::mi_expand(ptr.cast(), new_size).cast() }
+    }
+
+    /// Allocate `size` uninitialized bytes with a best-effort reservation for
+    /// growth to `reserve` bytes total. Only the initial allocation is usable
+    /// until it is successfully grown. Returns null on allocation failure.
+    ///
+    /// # Safety
+    /// Initialize bytes before reading them and free the result with `mi_free`.
+    #[inline]
+    pub unsafe fn malloc_reserve(size: usize, reserve: usize) -> *mut u8 {
+        unsafe { rustfs_mimalloc_sys::mi_malloc_reserve(size, reserve).cast() }
+    }
+
+    /// As [`Self::malloc_reserve`], with the requested bytes zero-initialized.
+    ///
+    /// # Safety
+    /// Free the result with `mi_free`. Only the requested bytes are initialized.
+    #[inline]
+    pub unsafe fn zalloc_reserve(size: usize, reserve: usize) -> *mut u8 {
+        unsafe { rustfs_mimalloc_sys::mi_zalloc_reserve(size, reserve).cast() }
     }
 
     /// Reallocate a zero-initialized block, zeroing any added capacity.
@@ -647,6 +669,49 @@ mod tests {
             30703,
             "expected the pinned native C version"
         );
+    }
+
+    #[test]
+    fn reserve_wrappers_preserve_initialized_bytes_on_same_heap_growth() {
+        const SIZE: usize = 64 * 1024;
+        const GROWN: usize = 256 * 1024;
+        const RESERVE: usize = 8 * 1024 * 1024;
+        let heap = crate::heap::Heap::new().unwrap();
+
+        // SAFETY: All allocations are freed through mimalloc. Only initialized
+        // bytes are read and each block is grown through its original heap.
+        unsafe {
+            let global = MiMalloc::zalloc_reserve(SIZE, RESERVE);
+            let local = heap.malloc_reserve(SIZE, RESERVE);
+            assert!(!global.is_null() && !local.is_null());
+            assert!(
+                core::slice::from_raw_parts(global, SIZE)
+                    .iter()
+                    .all(|&byte| byte == 0)
+            );
+            for ptr in [global, local] {
+                ptr.write_bytes(0x5A, SIZE);
+            }
+            let global = MiMalloc::rezalloc_sized(global, SIZE, GROWN);
+            let local = heap.rezalloc_sized(local, SIZE, GROWN);
+            for ptr in [global, local] {
+                assert!(!ptr.is_null());
+                let bytes = core::slice::from_raw_parts(ptr, GROWN);
+                assert!(bytes[..SIZE].iter().all(|&byte| byte == 0x5A));
+                assert!(bytes[SIZE..].iter().all(|&byte| byte == 0));
+                rustfs_mimalloc_sys::mi_free(ptr.cast());
+            }
+            let global = MiMalloc::malloc_reserve(SIZE, RESERVE);
+            let local = heap.zalloc_reserve(SIZE, RESERVE);
+            assert!(!global.is_null() && !local.is_null());
+            assert!(
+                core::slice::from_raw_parts(local, SIZE)
+                    .iter()
+                    .all(|&byte| byte == 0)
+            );
+            rustfs_mimalloc_sys::mi_free(global.cast());
+            rustfs_mimalloc_sys::mi_free(local.cast());
+        }
     }
 
     #[test]

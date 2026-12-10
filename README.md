@@ -10,7 +10,7 @@ High-performance [mimalloc](https://github.com/microsoft/mimalloc) V3 global all
 
 ## Overview
 
-`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.3 development snapshot, commit `524664ed`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
+`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.3 development snapshot, commit `54c1ee39`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
 
 Release notes for all three crates are maintained in [CHANGELOG.md](CHANGELOG.md).
 
@@ -180,7 +180,7 @@ for small allocations with a larger alignment.
 
 ### Upstream APIs and migration
 
-The submodule pins dev3 commit `524664ed`, a v3.7.3 development snapshot after
+The submodule pins dev3 commit `54c1ee39`, a v3.7.3 development snapshot after
 official release v3.7.2. Its numeric C version is **30703**. The pin
 includes thread-heap teardown fixes, collection from threads without a heap
 context, and more consistent heap statistics during teardown and merging.
@@ -202,7 +202,11 @@ Use `rezalloc_sized` or `rezalloc_aligned_sized` on `MiMalloc`, `Heap`
 and `ThreadHeap` to preserve an explicit prefix and zero growth, even
 from an ordinary allocation. The sys crate also exposes element-count and
 offset-aligned variants and the thread-heap parent lookup.
-[Pinned source](https://github.com/microsoft/mimalloc/commit/524664edb4f4724d9c50b27bea596d53253f28c8)
+`MiMalloc` and `Heap` offer `malloc_reserve` and `zalloc_reserve` for
+best-effort in-place growth. Reallocate through the original heap. The sys
+crate also exposes page-accounting callbacks and controls for remapping and
+adjacent OS extension.
+[Pinned source](https://github.com/microsoft/mimalloc/commit/54c1ee39c163673fdd8eaabcea4963616213ecde)
 
 Use `MiMalloc::malloc_with_usable_size`, `zalloc_with_usable_size` or
 `realloc_aligned_with_usable_size` when a buffer needs its usable capacity
@@ -267,8 +271,8 @@ threshold for large ranges remains 32 MiB.
 See [the upstream and performance review](UPSTREAM_REVIEW.md) for the PR audit,
 verification results, and remaining optimization opportunities.
 
-- `MiMalloc::expand` resizes within usable capacity without copying or moving;
-  failure keeps the allocation valid. Padding-enabled builds can reject it.
+- `MiMalloc::expand` resizes in place, including growth beyond usable
+  capacity on eligible single-block pages. Failure keeps the block valid.
 - `MiMalloc::rezalloc{,_aligned}` and `Heap::rezalloc{,_aligned}` preserve
   existing content and zero growth for blocks originally zero-initialized.
   `Heap::calloc` and `recalloc` check multiplication overflow.
@@ -458,7 +462,7 @@ let heap = heap::Heap::new_in_arena(arena).expect("failed to create heap");
 
 | Aspect | `rustfs-mimalloc` | `mimalloc` crate |
 |--------|-------------------|-------------------|
-| mimalloc version | V3 only (v3.7.3 development, `524664ed`) | V2/V3 (configurable) |
+| mimalloc version | V3 only (v3.7.3 development, `54c1ee39`) | V2/V3 (configurable) |
 | Alignment | Layout-aware native dispatch | Conditional |
 | TLS model | Configurable | Forced `initial-exec` |
 | Stats API | JSON + text + struct | JSON only |

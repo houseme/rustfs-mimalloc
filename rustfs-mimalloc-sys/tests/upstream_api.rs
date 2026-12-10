@@ -698,7 +698,15 @@ fn official_statistics_exports_link() {
         let subprocess = mi_subproc_current();
         let json = mi_subproc_stats_get_json(subprocess, 0, std::ptr::null_mut());
         assert!(!json.is_null());
-        assert!(std::ffi::CStr::from_ptr(json).to_bytes().starts_with(b"{"));
+        let stats = std::ffi::CStr::from_ptr(json).to_str().unwrap();
+        assert!(stats.starts_with('{'));
+        for field in [
+            "\"stat_version\": 7,",
+            "\"page_os_extended\"",
+            "\"page_os_remapped\"",
+        ] {
+            assert!(stats.contains(field), "missing statistics field {field}");
+        }
         mi_free(json.cast());
 
         for print in [mi_subproc_stats_print_out, mi_subproc_heap_stats_print_out] {
@@ -715,6 +723,129 @@ fn official_statistics_exports_link() {
         assert_eq!(mi_stats_get_bin_size(MI_BIN_SINGLETON + 1), 0);
         assert_eq!(mi_stats_get_bin_size(usize::MAX), 0);
         mi_free(ptr);
+        mi_heap_delete(heap);
+    }
+}
+
+#[repr(C)]
+struct PageAccounting {
+    hooks: mi_profiler_t,
+    reject: AtomicBool,
+    reserved: AtomicUsize,
+    acquired: AtomicUsize,
+    released: AtomicUsize,
+    invalid: AtomicBool,
+}
+
+unsafe extern "C" fn account_page(
+    profiler: *mut mi_profiler_t,
+    event: mi_on_page_event_t,
+    size: usize,
+    _: usize,
+    page: *const mi_page_t,
+    _: *mut mi_heap_t,
+) -> bool {
+    use mi_on_page_event_t::*;
+    // SAFETY: The test attaches this table as the first field of a live
+    // PageAccounting and leaves it at the same address until destruction.
+    let state = unsafe { &*profiler.cast::<PageAccounting>() };
+    if page.is_null() != (event == MI_ON_PAGE_RESERVE) {
+        state.invalid.store(true, Ordering::Relaxed);
+    }
+    match event {
+        MI_ON_PAGE_RESERVE => state.reserved.fetch_add(size, Ordering::Relaxed),
+        MI_ON_PAGE_ACQUIRE if state.reject.load(Ordering::Relaxed) => return false,
+        MI_ON_PAGE_ACQUIRE => state.acquired.fetch_add(size, Ordering::Relaxed),
+        MI_ON_PAGE_RELEASE => state.released.fetch_add(size, Ordering::Relaxed),
+    };
+    true
+}
+
+fn page_callbacks_balance_acquisitions_and_support_veto() {
+    let mut accounting = [false, true].map(|reject| PageAccounting {
+        hooks: mi_profiler_t {
+            on_page: Some(account_page),
+            ..mi_profiler_t::default()
+        },
+        reject: AtomicBool::new(reject),
+        reserved: AtomicUsize::new(0),
+        acquired: AtomicUsize::new(0),
+        released: AtomicUsize::new(0),
+        invalid: AtomicBool::new(false),
+    });
+
+    // SAFETY: The serial test owns a fresh heap. Both tables stay attached
+    // through its destruction and their callbacks use only atomics.
+    unsafe {
+        let heap = mi_heap_new();
+        assert!(!heap.is_null());
+        for state in &mut accounting {
+            assert!(mi_heap_profile(heap, &raw mut state.hooks));
+        }
+        assert!(mi_heap_malloc(heap, 4096).is_null());
+        let accepted = accounting[0].acquired.load(Ordering::Relaxed);
+        assert!(accepted > 0);
+        assert_eq!(accepted, accounting[0].released.load(Ordering::Relaxed));
+        assert_eq!(accounting[1].acquired.load(Ordering::Relaxed), 0);
+
+        accounting[1].reject.store(false, Ordering::Relaxed);
+        assert!(!mi_heap_malloc(heap, 4096).is_null());
+        mi_heap_destroy(heap);
+    }
+    for state in &accounting {
+        assert!(!state.invalid.load(Ordering::Relaxed));
+        assert!(state.reserved.load(Ordering::Relaxed) > 0);
+        let acquired = state.acquired.load(Ordering::Relaxed);
+        assert!(acquired > 0);
+        assert_eq!(acquired, state.released.load(Ordering::Relaxed));
+    }
+}
+
+fn reserve_allocations_grow_and_cross_heap_realloc_preserves_the_block() {
+    const INITIAL: usize = 64 * 1024;
+    const GROWN: usize = 2 * 1024 * 1024;
+    const RESERVE: usize = 8 * 1024 * 1024;
+
+    // SAFETY: The test owns all blocks. Each reallocation passes the current
+    // allocation and uses the returned pointer after success.
+    unsafe {
+        let heap = mi_heap_new();
+        assert!(!heap.is_null());
+        for zeroed in [false, true] {
+            let global = if zeroed {
+                mi_zalloc_reserve(INITIAL, RESERVE)
+            } else {
+                mi_malloc_reserve(INITIAL, RESERVE)
+            };
+            let local = if zeroed {
+                mi_heap_zalloc_reserve(heap, INITIAL, RESERVE)
+            } else {
+                mi_heap_malloc_reserve(heap, INITIAL, RESERVE)
+            };
+            for block in [global, local] {
+                assert!(!block.is_null());
+                if zeroed {
+                    assert!(
+                        std::slice::from_raw_parts(block.cast::<u8>(), INITIAL)
+                            .iter()
+                            .all(|&byte| byte == 0)
+                    );
+                }
+                block.cast::<u8>().write_bytes(0x5A, INITIAL);
+            }
+            assert!(mi_heap_realloc(heap, global, GROWN).is_null());
+            assert!(mi_realloc(local, GROWN).is_null());
+
+            let global = mi_rezalloc_sized(global, INITIAL, GROWN).cast::<u8>();
+            let local = mi_heap_rezalloc_sized(heap, local, INITIAL, GROWN).cast::<u8>();
+            for block in [global, local] {
+                assert!(!block.is_null());
+                let bytes = std::slice::from_raw_parts(block, GROWN);
+                assert!(bytes[..INITIAL].iter().all(|&byte| byte == 0x5A));
+                assert!(bytes[INITIAL..].iter().all(|&byte| byte == 0));
+                mi_free(block.cast());
+            }
+        }
         mi_heap_delete(heap);
     }
 }
@@ -788,6 +919,8 @@ fn main() {
     sized_reallocation_preserves_only_the_requested_prefix();
     usable_size_outputs_work_on_native_allocations();
     official_statistics_exports_link();
+    page_callbacks_balance_acquisitions_and_support_veto();
+    reserve_allocations_grow_and_cross_heap_realloc_preserves_the_block();
     new_option_ids_match_upstream_header();
     // Keep this process-wide purge check in this serial integration executable,
     // not in the parallel unit-test harness that allocates on other threads.

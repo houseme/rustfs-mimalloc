@@ -1,6 +1,6 @@
 //! Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3.
 //!
-//! Pinned to upstream dev3 commit `524664ed` (C version 30703).
+//! Pinned to upstream dev3 commit `54c1ee39` (C version 30703).
 //!
 //! For a safe wrapper, use the `rustfs-mimalloc` crate.
 //!
@@ -85,6 +85,12 @@ pub struct mi_theap_t {
     _opaque: [u8; 0],
 }
 
+/// Opaque heap page passed to a page profiler for the duration of a callback.
+#[repr(C)]
+pub struct mi_page_t {
+    _opaque: [u8; 0],
+}
+
 /// Subprocess identifier. Opaque handle — do not access fields directly.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -161,6 +167,11 @@ pub enum mi_option_t {
     /// on supported hardware/OS; setting this option does not enable MI_MTE.
     /// Linux modes: 2 = synchronous, 3 = asynchronous, 4 = preferred checks.
     mi_option_mte = 54,
+    /// Reallocation threshold in KiB for reserving OS memory for later growth.
+    /// Zero disables this policy.
+    mi_option_remap_threshold = 55,
+    /// Allow OS allocations to grow into adjacent virtual address space.
+    mi_option_os_extend = 56,
 }
 
 impl mi_option_t {
@@ -229,13 +240,6 @@ pub type mi_profiler_on_alloc_fun = unsafe extern "C" fn(
     bytes_since_last_sample: u64,
     heap: *mut mi_heap_t,
 ) -> size_t;
-pub type mi_profiler_on_realloc_inplace_fun = unsafe extern "C" fn(
-    profiler: *mut mi_profiler_t,
-    profiler_data: *mut mi_profiler_sample_data_t,
-    ptr: *mut c_void,
-    old_size: size_t,
-    heap: *mut mi_heap_t,
-) -> size_t;
 pub type mi_profiler_on_free_fun = unsafe extern "C" fn(
     profiler: *mut mi_profiler_t,
     profiler_data: *mut mi_profiler_sample_data_t,
@@ -243,6 +247,36 @@ pub type mi_profiler_on_free_fun = unsafe extern "C" fn(
     heap: *mut mi_heap_t,
 );
 pub type mi_profiler_on_snapshot_fun = unsafe extern "C" fn(profiler: *mut mi_profiler_t);
+/// Page accounting event reported by [`mi_profiler_on_page_fun`].
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum mi_on_page_event_t {
+    /// A fresh page is requested. The page pointer is null.
+    MI_ON_PAGE_RESERVE = 0,
+    /// A page is acquired or its committed size increased.
+    MI_ON_PAGE_ACQUIRE = 1,
+    /// A page is released or its old committed size is replaced.
+    MI_ON_PAGE_RELEASE = 2,
+}
+
+/// Reports a heap page event, possibly concurrently and while sampling is
+/// stopped. Balance acquisitions against releases. A false return can veto
+/// a fresh page reservation or acquisition. Releases, page transfers and
+/// accounting for an in-place grow ignore the return value.
+/// Acquire and release sizes exclude uncommitted reservations. In-place
+/// growth releases the old size and acquires the new size.
+///
+/// The callback may allocate from other heaps. It must avoid allocating from
+/// or freeing to the profiled heap on the calling thread, and must not unwind.
+/// A non-null page pointer is valid only for the callback.
+pub type mi_profiler_on_page_fun = unsafe extern "C" fn(
+    profiler: *mut mi_profiler_t,
+    event: mi_on_page_event_t,
+    page_full_size: size_t,
+    block_size: size_t,
+    page: *const mi_page_t,
+    heap: *mut mi_heap_t,
+) -> bool;
 pub type mi_block_visit_fun = unsafe extern "C" fn(
     heap: *const mi_heap_t,
     area: *const mi_heap_area_t,
@@ -273,9 +307,9 @@ pub struct mi_profiler_t {
     pub use_fixed_sample_rate: bool,
     pub on_alloc: Option<mi_profiler_on_alloc_fun>,
     pub on_free: Option<mi_profiler_on_free_fun>,
-    pub on_realloc_inplace: Option<mi_profiler_on_realloc_inplace_fun>,
+    pub reserved1: *mut c_void,
     pub on_snapshot: Option<mi_profiler_on_snapshot_fun>,
-    pub reserved2: *mut c_void,
+    pub on_page: Option<mi_profiler_on_page_fun>,
     pub reserved3: *mut c_void,
 }
 
@@ -290,9 +324,9 @@ impl Default for mi_profiler_t {
             use_fixed_sample_rate: false,
             on_alloc: None,
             on_free: None,
-            on_realloc_inplace: None,
+            reserved1: core::ptr::null_mut(),
             on_snapshot: None,
-            reserved2: core::ptr::null_mut(),
+            on_page: None,
             reserved3: core::ptr::null_mut(),
         }
     }
@@ -316,6 +350,11 @@ unsafe extern "C" {
     pub fn mi_wmalloc_small(wsize: size_t) -> *mut c_void;
     pub fn mi_wzalloc_small(wsize: size_t) -> *mut c_void;
     pub fn mi_zalloc(size: size_t) -> *mut c_void;
+    /// Allocate `size` bytes with a best-effort reservation for in-place growth
+    /// up to the total size `reserve`. Use `mi_usable_size` for accessible bytes.
+    pub fn mi_malloc_reserve(size: size_t, reserve: size_t) -> *mut c_void;
+    /// As [`mi_malloc_reserve`], with the requested bytes zero-initialized.
+    pub fn mi_zalloc_reserve(size: size_t, reserve: size_t) -> *mut c_void;
     pub fn mi_mallocn(count: size_t, size: size_t) -> *mut c_void;
     pub fn mi_reallocn(p: *mut c_void, count: size_t, size: size_t) -> *mut c_void;
     /// Resize in place, returning null on failure without freeing or moving `p`.
@@ -815,6 +854,18 @@ unsafe extern "C" {
 
     pub fn mi_heap_malloc(heap: *mut mi_heap_t, size: size_t) -> *mut c_void;
     pub fn mi_heap_zalloc(heap: *mut mi_heap_t, size: size_t) -> *mut c_void;
+    /// As [`mi_malloc_reserve`], using the supplied live heap.
+    pub fn mi_heap_malloc_reserve(
+        heap: *mut mi_heap_t,
+        size: size_t,
+        reserve: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_zalloc_reserve`], using the supplied live heap.
+    pub fn mi_heap_zalloc_reserve(
+        heap: *mut mi_heap_t,
+        size: size_t,
+        reserve: size_t,
+    ) -> *mut c_void;
     pub fn mi_heap_calloc(heap: *mut mi_heap_t, count: size_t, size: size_t) -> *mut c_void;
     pub fn mi_heap_mallocn(heap: *mut mi_heap_t, count: size_t, size: size_t) -> *mut c_void;
     /// `size` must not exceed [`MI_SMALL_SIZE_MAX`]; no extra alignment is implied.
@@ -1097,6 +1148,8 @@ unsafe extern "C" {
 unsafe extern "C" {
     /// Attach and stop the profiler, or detach all profilers for a null pointer.
     /// Free callbacks cover samples from this attachment generation.
+    /// Attach a page callback before the heap's first allocation and keep it
+    /// attached until deletion or destruction to balance acquire and release.
     ///
     /// # Safety
     /// Use a live heap and a valid [`MI_PROFILE_VERSION`] table. Keep the table,

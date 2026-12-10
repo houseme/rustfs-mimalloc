@@ -18,6 +18,7 @@ pub enum ArenaError {
 /// A handle to a mimalloc heap.
 ///
 /// Allocations from a heap can be freed from any thread.
+/// Reallocation uses the heap that currently owns the block.
 /// Dropping a `Heap` moves its live blocks to the main heap (via `mi_heap_delete`).
 pub struct Heap {
     ptr: NonNull<rustfs_mimalloc_sys::mi_heap_t>,
@@ -35,6 +36,7 @@ unsafe impl Sync for Heap {}
 /// Create one view per heap on each worker and reuse it to avoid repeated TLS
 /// lookups when alternating between heaps. Allocations may still be freed on
 /// any thread using `mi_free`. Dropping this view does not free allocations.
+/// Reallocation uses the parent heap that currently owns the block.
 /// Do not use cached views from thread-local destructors: mimalloc's own thread
 /// teardown can invalidate its context before the parent heap is deleted.
 /// Explicit [`Heap::release_current_thread`] also invalidates this view.
@@ -324,6 +326,30 @@ impl ThreadHeap<'_> {
 }
 
 impl Heap {
+    /// Allocate `size` bytes from this heap with a best-effort reservation for
+    /// in-place growth to `reserve` bytes total. Returns null on failure.
+    ///
+    /// # Safety
+    /// Follow [`Self::malloc`]'s ownership and heap-lifetime requirements. Use
+    /// the current usable size before writing and reallocate through this heap.
+    #[inline]
+    pub unsafe fn malloc_reserve(&self, size: usize, reserve: usize) -> *mut u8 {
+        unsafe {
+            rustfs_mimalloc_sys::mi_heap_malloc_reserve(self.ptr.as_ptr(), size, reserve).cast()
+        }
+    }
+
+    /// As [`Self::malloc_reserve`], with the requested bytes zero-initialized.
+    ///
+    /// # Safety
+    /// [`Self::malloc_reserve`]'s requirements apply.
+    #[inline]
+    pub unsafe fn zalloc_reserve(&self, size: usize, reserve: usize) -> *mut u8 {
+        unsafe {
+            rustfs_mimalloc_sys::mi_heap_zalloc_reserve(self.ptr.as_ptr(), size, reserve).cast()
+        }
+    }
+
     /// Release this heap's context on the calling thread.
     ///
     /// Subsequent heap allocations on this thread return null. Existing blocks

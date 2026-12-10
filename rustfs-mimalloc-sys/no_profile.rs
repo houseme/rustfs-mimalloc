@@ -11,6 +11,10 @@ pub fn patch(source: &str) -> String {
             "  if (was_running) return true;\n",
             "  if (!MI_PROFILE || was_running) return was_running;\n",
         ),
+        (
+            "  #if !MI_PROFILE\n  _mi_warning_message(\"cannot attach profiler",
+            "  #if !MI_PROFILE && !MI_PROFILE_USE_BUILTIN\n  _mi_warning_message(\"cannot attach profiler",
+        ),
     ] {
         assert_eq!(
             source.matches(before).count(),

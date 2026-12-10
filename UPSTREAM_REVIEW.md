@@ -1,3 +1,72 @@
+# 0.8.1 reserved growth and page accounting — 2026-12-10
+
+`git pull --ff-only` confirmed project base `d657866`. The mimalloc dev3
+pin advances from `524664ed` to `54c1ee39` across 75 commits. Main3 remains
+at `a959ed11`, the v3.7.2 release merge. PR #1531 merged into dev3, and
+its follow-up changed the page callback to reserve/acquire/release events.
+The prior compiler and WASI fixes (#1535 and #1536) remain in the pin.
+PR #1533 closed without merging, and the MinGW TLS report #1538 is closed.
+[Native comparison](https://github.com/microsoft/mimalloc/compare/524664edb4f4724d9c50b27bea596d53253f28c8...54c1ee39c163673fdd8eaabcea4963616213ecde),
+[#1531](https://github.com/microsoft/mimalloc/pull/1531),
+[page callback follow-up](https://github.com/microsoft/mimalloc/commit/9d9dc0c014),
+[#1533](https://github.com/microsoft/mimalloc/pull/1533),
+[#1538](https://github.com/microsoft/mimalloc/issues/1538)
+
+The official `contrib/rust` tree is identical to the previous dev3 pin.
+Compared with main3, its only differences are package/README versions and
+the C version constant in the sys binding. This project mirrors the new
+public C headers directly. The API inventory covers 201 Rust functions
+and 48 option IDs. The ABI check covers 192 native signatures, nine
+callbacks, page event discriminants and three layouts.
+[Official Rust source](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust)
+
+- The four reserve-allocation functions are exposed in `rustfs-mimalloc-sys`
+  and on `MiMalloc` and `Heap`. Reservation is best-effort. Cross-heap
+  reallocations now fail with the old allocation intact. `mi_expand` can
+  grow eligible single-block pages beyond their existing usable size.
+- Raw hook tables gain `on_page` and replace the unused in-place realloc
+  field with `reserved1`. The table still uses native version 2. `no_profile`
+  keeps explicit snapshots and page hooks available and blocks allocation
+  sampling. Statistics formats report OS page extensions and remaps under
+  schema version 7 through the existing JSON and text APIs.
+- Other changes include atomic page block size for concurrent visitors,
+  smaller thread-heap metadata, the default page-map free path on 32-bit
+  systems, and smaller arena reservations on Apple targets with constrained
+  virtual address space.
+
+## Performance review
+
+In the upstream release-mode `test-remap` workload on macOS arm64, two
+arrays grew to 64 MiB each. The ordinary allocation run moved 228 of 2,394
+linear-growth reallocations and 432 of 864 geometric-growth reallocations.
+The run with a 64 MiB reservation per array moved zero of 3,654 linear-growth
+and zero of 1,008 geometric-growth reallocations. The workload verifies the
+preserved bytes. The runs establish movement counts for this setup. Timing
+and RSS require a controlled comparison.
+
+- Prioritize growing large reusable buffers with a known maximum, where
+  fewer moves can reduce copying. Measure committed bytes alongside RSS,
+  virtual address space, remap counts and p99 under realistic concurrency.
+- Compare native sized zeroing against Rust `Allocator::grow_zeroed`, which
+  currently clears the tail in Rust. Include reserved and ordinary blocks,
+  in-place and moved growth, and `MiMallocExcess` buffers whose returned
+  capacity also has to be initialized.
+- Keep page-accounting hooks short and allocation-free on the observed
+  heap. Measure contention and the cost of veto/retry separately from
+  the allocation path with no hook registered.
+
+## Verification
+
+Default and all-feature release workspace tests passed on macOS arm64.
+The Linux arm64 sys suite passed with default features and with
+`secure,debug,override,no_profile`. Seven focused upstream C tests passed.
+The native amalgamation compiled for 32-bit Windows GNU and wasm32 WASI.
+The new tests cover reserve growth and zeroing, cross-heap rejection,
+and page-callback veto rollback and release accounting.
+[Upstream CI](https://github.com/microsoft/mimalloc/actions/runs/48449993840)
+
+---
+
 # 0.8.1 live reallocation review — 2026-12-09
 
 `git pull --ff-only` confirmed project base `b52b6b7`. The recorded dev3

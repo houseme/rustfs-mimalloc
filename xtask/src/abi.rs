@@ -131,6 +131,18 @@ pub fn generate(source: &str) -> Result<(String, usize, usize)> {
     let mut functions = Vec::new();
     for item in &file.items {
         match item {
+            Item::Enum(item) if item.ident == "mi_on_page_event_t" => {
+                for variant in &item.variants {
+                    let name = &variant.ident;
+                    let (_, value) = variant.discriminant.as_ref().ok_or_else(|| {
+                        anyhow::anyhow!("missing page event discriminant: {name}")
+                    })?;
+                    let value = api::integer(value)?;
+                    lines.push(format!(
+                        "_Static_assert({name} == {value}, \"{name} discriminant\");"
+                    ));
+                }
+            }
             Item::Type(item) if item.ident.to_string().ends_with("_fun") => {
                 let name = item.ident.to_string();
                 let Type::FnPtr(callback) = item.ty.as_ref() else {

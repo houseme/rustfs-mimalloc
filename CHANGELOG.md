@@ -10,17 +10,34 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ## [0.8.1] - 2026-12-08
 
+### Breaking changes
+
+- The experimental `mi_profiler_t` replaces the unused `on_realloc_inplace`
+  field with `reserved1` and uses the former `reserved2` slot for `on_page`.
+  Rebuild hook tables from `mi_profiler_t::default()`. Allocation hooks account
+  for in-place reallocation as a free and an allocation when sampled.
+- Native reallocation requires the original heap. A request through a
+  different heap returns null and preserves the original block.
+
 ### Added
 
 - Export the bundled C header's `MI_MALLOC_VERSION`, plus
   `MI_BIN_SINGLETON` and its compatibility alias `MI_BIN_HUGE` in
   `rustfs-mimalloc-sys`.
+- Bind the four native reserve-allocation functions and expose
+  `malloc_reserve` and `zalloc_reserve` on `MiMalloc` and `Heap`. The
+  best-effort reservation can reduce copying during later growth.
+- Expose native page-accounting events and the `remap_threshold` and
+  `os_extend` options. Page hooks observe committed acquisitions and
+  releases and can veto a fresh page.
 
 ### Changed
 
-- Pin mimalloc dev3 to `524664ed` (C version 30703). Inherit the full-page
+- Pin mimalloc dev3 to `54c1ee39` (C version 30703). Inherit the full-page
   policy for small over-aligned singleton allocations and simplified native
-  tracking of huge OS pages.
+  tracking of huge OS pages. Eligible single-block pages can grow in place,
+  and supported OS-backed reallocations can remap pages. Statistics format 7
+  records OS page extensions and remaps.
 - Refresh the dependency lockfile and raise the release tool's `serde_json`
   requirement to 1.0.157.
 - Remove a redundant hash-table lookup under the Rust profiler's shard lock
@@ -44,6 +61,9 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   with a 24-byte request and 4 MiB alignment.
 - Exercise worker exit with live allocations from the default and a shared
   custom heap. Run the sys integration suite on Windows GNU in CI.
+- Exercise page-veto rollback, balanced page accounting on heap destruction,
+  reserve growth, and cross-heap rejection. Validate page hooks with native
+  allocation sampling enabled and disabled.
 
 ## [0.8.0] - 2026-12-06
 

@@ -33,7 +33,7 @@ pub fn bindings() -> Result<String> {
     util::read_text(&util::root().join("rustfs-mimalloc-sys/src/lib.rs"))
 }
 
-fn integer(expr: &Expr) -> Result<i64> {
+pub(crate) fn integer(expr: &Expr) -> Result<i64> {
     if let Expr::Lit(value) = expr
         && let Lit::Int(number) = &value.lit
     {

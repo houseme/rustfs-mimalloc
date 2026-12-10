@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/rustfs-mimalloc-sys/badge.svg)](https://docs.rs/rustfs-mimalloc-sys)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE)
 
-Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `524664ed` (C version 30703).
+Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `54c1ee39` (C version 30703).
 
 For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/rustfs-mimalloc).
 
@@ -43,14 +43,14 @@ unsafe {
 compiled capability (including Cargo feature unification). Allocation and free
 callbacks produce no profiling samples, and `MIMALLOC_PROFILE` automatic startup
 is disabled. Statistics, guarded debug allocations and secure checks are retained.
-Raw profiler control/snapshot symbols remain linked: explicit snapshot callbacks
-can still execute, but there are no sampled allocations to report.
+Raw profiler controls stay available. Explicit snapshot callbacks and heap
+page hooks still execute while allocation sampling is disabled.
 
 The build generates a guarded sampler correction for `no_profile`, forcing its
 profile rate to zero and disabling enabled-profiler lookup. This addresses an
-upstream MI_PROFILE=0 regression with explicit profiler registration. Explicit
-raw snapshots and the built-in pprof implementation remain available. Both
-ordinary and Windows static-CRT builds use the same correction.
+upstream MI_PROFILE=0 regression with explicit profiler registration and keeps
+attachment available for snapshots and page accounting. Both ordinary and
+Windows static-CRT builds use the same correction.
 
 ## Windows Static CRT
 
@@ -170,9 +170,18 @@ invalidates cached aliases. Foreign-context abandonment requires a quiescent
 owner outside mimalloc and no concurrent heap/context deletion. Reclaim on free
 defaults to originating-context-only (`0`) again; configure before heap creation
 to opt into cross-context reclaim (`1`) or disallow it (`-1`). Existing option
-IDs and profiler ABI fields are retained. Earlier updates also exposed `mi_expand`,
-zero-initialized
-reallocation, checked heap array allocation, and heap small-allocation APIs.
+IDs are retained. The new `mi_option_remap_threshold` and `mi_option_os_extend`
+control OS growth and remapping. `mi_{malloc,zalloc}_reserve` and the associated
+heap functions reserve address space for best-effort growth. Reallocate from
+the original heap.
+
+Use `mi_profiler_t::default()` when rebuilding hook tables for 0.8.1.
+Replace `on_realloc_inplace` with the zeroed `reserved1` field and use
+`on_page` in place of `reserved2`. The upstream version field stays at 2.
+`on_page` receives reserve, acquire and release events, including when
+allocation sampling is stopped. Attach it to a fresh heap and keep it live
+through heap deletion or destruction. See the callback's reentrancy rules
+before accounting for memory in an allocator callback.
 Run `cargo xtask check-api` from the repository root to audit
 binding names and option IDs; integration tests cover linkage and behavior.
 The complementary `cargo xtask check-abi` uses the host GCC/Clang C
