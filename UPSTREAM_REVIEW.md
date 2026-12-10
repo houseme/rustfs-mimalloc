@@ -65,6 +65,17 @@ The new tests cover reserve growth and zeroing, cross-heap rejection,
 and page-callback veto rollback and release accounting.
 [Upstream CI](https://github.com/microsoft/mimalloc/actions/runs/48449993840)
 
+The first downstream CI exposed two build-integration regressions. The
+new native pprof constructor requires a backtrace implementation, so Linux
+musl now enables the upstream compiler unwinder and native unwind tables.
+Static Linux arm64 musl tests verify native pprof has samples when enabled
+and writes an empty explicit snapshot in `no_profile` mode. With
+`MI_TRACK_CUSTOM`, the new release free path skipped the usable-size
+calculation. A guarded build correction keeps the size calculation for
+the opted-in free hook. The example validates matching allocation and
+free sizes.
+[First downstream CI run](https://github.com/houseme/rustfs-mimalloc/actions/runs/48500762227)
+
 ---
 
 # 0.8.1 live reallocation review — 2026-12-09

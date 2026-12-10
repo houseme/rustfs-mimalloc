@@ -50,6 +50,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   Allocation and free callbacks use the same pointer.
 - Use native Win32 TLS for allocator thread-local state so thread detach
   can access it after teardown of MinGW's emulated TLS runtime.
+- Enable native pprof stack capture on Linux musl with the compiler unwinder.
+- Preserve usable-size metadata for custom free hooks in release builds.
 
 ### Validation
 

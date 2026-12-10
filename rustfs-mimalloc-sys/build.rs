@@ -190,6 +190,11 @@ fn main() {
         || matches!(target.os.as_str(), "freebsd" | "dragonfly")
     {
         build.define("MI_HAS_EXECINFOH", "1");
+    } else if target.os == "linux" && target.is_musl() {
+        // musl has no execinfo. The compiler unwinder needs tables for C
+        // frames between the profiler callback and the Rust caller.
+        build.define("MI_HAS_UNWINDH", "1");
+        build.flag_if_supported("-funwind-tables");
     }
 
     // Platform-specific compiler flags
@@ -273,6 +278,52 @@ fn prepare_static_source(out_dir: &Path, windows_static_crt: bool, no_profile: b
         );
         source = source.replacen(include, "#include \"mimalloc-no-profile.c\"", 1);
     }
+    // Use the upstream fast path in ordinary builds and calculate the size
+    // when custom tracking explicitly requests allocation/free metadata.
+    let free = fs::read_to_string(source_dir.join("alloc/free.c"))
+        .expect("upstream free.c is missing")
+        .replace("\r\n", "\n");
+    let guard = "  #if (MI_DEBUG>0) || MI_TRACK_ENABLED\n  *usable_size";
+    assert_eq!(
+        free.matches(guard).count(),
+        1,
+        "review the native free tracking guard"
+    );
+    fs::write(
+        out_dir.join("mimalloc-tracked-free.c"),
+        free.replacen(
+            guard,
+            "  #if (MI_DEBUG>0) || MI_TRACK_ENABLED || MI_TRACK_CUSTOM\n  *usable_size",
+            1,
+        ),
+    )
+    .expect("failed to prepare mimalloc custom free tracking");
+    let alloc =
+        fs::read_to_string(source_dir.join("alloc/alloc.c")).expect("upstream alloc.c is missing");
+    assert_eq!(alloc.matches("#include \"free.c\"").count(), 1);
+    assert_eq!(alloc.matches("#include \"alloc-override.c\"").count(), 1);
+    fs::write(
+        out_dir.join("mimalloc-tracked-alloc.c"),
+        alloc
+            .replacen(
+                "#include \"free.c\"",
+                "#include \"mimalloc-tracked-free.c\"",
+                1,
+            )
+            .replacen(
+                "#include \"alloc-override.c\"",
+                "#include \"alloc/alloc-override.c\"",
+                1,
+            ),
+    )
+    .expect("failed to prepare mimalloc custom allocation tracking");
+    let include = "#include \"alloc/alloc.c\"";
+    assert_eq!(source.matches(include).count(), 1);
+    source = source.replacen(
+        include,
+        "#if MI_TRACK_CUSTOM\n#include \"mimalloc-tracked-alloc.c\"\n#else\n#include \"alloc/alloc.c\"\n#endif",
+        1,
+    );
     let stats = fs::read_to_string(source_dir.join("util/stats.c"))
         .expect("failed to read upstream stats.c");
     fs::write(

@@ -231,12 +231,11 @@ exposed as a redundant Cargo feature. Disabling the handler changes the raw
 `MI_ARENA_PURGE_ON_FREE=1` is a separate upstream CFLAGS opt-in to process
 expired purges on arena free; it remains disabled by default.
 
-Upstream's native pprof fallback now uses `unwind.h` and `_Unwind_Backtrace`
-instead of `unw_backtrace`. The Cargo build does not automatically enable this
-fallback on musl; native musl backtraces still need a target-configured compiler
-unwinder. The allocator-neutral Rust profiler uses its own capture path. GNU Linux
-and macOS use `execinfo`, Windows uses `CaptureStackBackTrace`; FreeBSD/DragonFly
-also link `execinfo` and `util`.
+Native pprof on Linux musl uses the compiler's `_Unwind_Backtrace` through
+`unwind.h`. The Cargo build enables unwind tables for the native C frames.
+GNU Linux and macOS use `execinfo`, Windows uses `CaptureStackBackTrace`, and
+FreeBSD/DragonFly also link `execinfo` and `util`. The allocator-neutral Rust
+profiler uses its own capture path.
 
 ## Rust Toolchain Compatibility
 
