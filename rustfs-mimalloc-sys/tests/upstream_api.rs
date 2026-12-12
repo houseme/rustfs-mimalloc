@@ -695,11 +695,8 @@ fn official_statistics_exports_link() {
         assert!(!json.is_null());
         let stats = std::ffi::CStr::from_ptr(json).to_str().unwrap();
         assert!(stats.starts_with('{'));
-        for field in [
-            "\"stat_version\": 7,",
-            "\"page_os_extended\"",
-            "\"page_os_remapped\"",
-        ] {
+        assert!(stats.contains(&format!("\"stat_version\": {MI_STAT_VERSION},")));
+        for field in ["\"page_os_extended\"", "\"page_os_remapped\""] {
             assert!(stats.contains(field), "missing statistics field {field}");
         }
         mi_free(json.cast());
@@ -719,6 +716,18 @@ fn official_statistics_exports_link() {
         assert_eq!(mi_stats_get_bin_size(usize::MAX), 0);
         mi_free(ptr);
         mi_heap_delete(heap);
+    }
+}
+
+#[expect(deprecated, reason = "verify the upstream compatibility export")]
+fn legacy_heap_region_query_is_linked() {
+    // SAFETY: The only non-null address belongs to a live native allocation.
+    unsafe {
+        let block = mi_malloc(73);
+        assert!(!block.is_null());
+        assert!(mi_is_in_heap_region(block));
+        assert!(!mi_is_in_heap_region(std::ptr::null()));
+        mi_free(block);
     }
 }
 
@@ -914,6 +923,7 @@ fn main() {
     sized_reallocation_preserves_only_the_requested_prefix();
     usable_size_outputs_work_on_native_allocations();
     official_statistics_exports_link();
+    legacy_heap_region_query_is_linked();
     page_callbacks_balance_acquisitions_and_support_veto();
     reserve_allocations_grow_and_cross_heap_realloc_preserves_the_block();
     new_option_ids_match_upstream_header();

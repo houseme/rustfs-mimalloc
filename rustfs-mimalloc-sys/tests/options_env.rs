@@ -51,6 +51,11 @@ fn main() {
                 "integer" => mi_option_get(mi_option_t::mi_option_max_warnings) as i64,
                 "bytes" => mi_option_get_size(mi_option_t::mi_option_stats_merge_threshold) as i64,
                 "kib" => mi_option_get_size(mi_option_t::mi_option_arena_purge_min_size) as i64,
+                "guarded_min" => mi_option_get_size(mi_option_t::mi_option_guarded_min) as i64,
+                "guarded_max" => mi_option_get_size(mi_option_t::mi_option_guarded_max) as i64,
+                "guarded_sample_rate" => {
+                    mi_option_get_size(mi_option_t::mi_option_guarded_sample_rate) as i64
+                }
                 "reclaim" => mi_option_get(mi_option_t::mi_option_page_reclaim_on_free) as i64,
                 "mte" => mi_option_get(mi_option_t::mi_option_mte) as i64,
                 "show_errors" => mi_option_get(mi_option_t::mi_option_show_errors) as i64,
@@ -105,6 +110,9 @@ fn main() {
         ("kib", "32KiB".to_owned(), 32 * 1024),
         ("kib", "2kb".to_owned(), 2 * 1024),
         ("kib", "0x20KiB".to_owned(), 32 * 1024),
+        ("guarded_min", "2KiB".to_owned(), 2 * 1024),
+        ("guarded_max", "4MiB".to_owned(), 4 * 1024 * 1024),
+        ("guarded_sample_rate", "128KiB".to_owned(), 128 * 1024),
         ("reclaim", "-1".to_owned(), -1),
         ("reclaim", "0".to_owned(), 0),
         ("reclaim", "1".to_owned(), 1),
@@ -132,7 +140,8 @@ fn main() {
             match *kind {
                 "integer" => 32,
                 "bytes" => 4 * 1024 * 1024,
-                "kib" | "reclaim" => 0,
+                "kib" | "reclaim" | "guarded_min" | "guarded_sample_rate" => 0,
+                "guarded_max" => 1024 * 1024 * 1024,
                 "mte" => 1,
                 "show_errors" => *expected,
                 _ => unreachable!(),
@@ -144,6 +153,9 @@ fn main() {
             "integer" => "MIMALLOC_MAX_WARNINGS",
             "bytes" => "MIMALLOC_STATS_MERGE_THRESHOLD",
             "kib" => "MIMALLOC_ARENA_PURGE_MIN_SIZE",
+            "guarded_min" => "MIMALLOC_GUARDED_MIN",
+            "guarded_max" => "MIMALLOC_GUARDED_MAX",
+            "guarded_sample_rate" => "MIMALLOC_GUARDED_SAMPLE_RATE",
             "reclaim" => "MIMALLOC_PAGE_RECLAIM_ON_FREE",
             "mte" => "MIMALLOC_MTE",
             "show_errors" => "MIMALLOC_SHOW_ERRORS",

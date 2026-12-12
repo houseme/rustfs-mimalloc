@@ -112,7 +112,7 @@ fn qsbr_correction_is_guarded_and_preserves_the_original() {
         assert!(headers::qsbr(&source.replace("mi_heap_new_qsbr", "changed_api")).is_err());
     }
     let exported = std::fs::read_to_string(
-        std::path::Path::new(env!("MIMALLOC_PUBLIC_INCLUDE")).join("mimalloc/qsbr.h"),
+        std::path::Path::new(env!("RUST_MIMALLOC_INCLUDE_DIR")).join("mimalloc/qsbr.h"),
     )
     .unwrap();
     assert_eq!(exported, headers::qsbr(source).unwrap());
@@ -250,7 +250,7 @@ fn public_headers_compile_independently_and_cpp_resolves_c_symbols() {
             .as_nanos()
     ));
     fs::create_dir(&directory).unwrap();
-    let include = Path::new(env!("MIMALLOC_PUBLIC_INCLUDE"));
+    let include = Path::new(env!("RUST_MIMALLOC_INCLUDE_DIR"));
     for header in [
         "mimalloc.h",
         "mimalloc-profile.h",

@@ -1,6 +1,6 @@
 //! Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3.
 //!
-//! Pinned to upstream dev3 commit `54c1ee39` (C version 30703).
+//! Pinned to upstream dev3 commit `1f767f42` (C version 30703).
 //!
 //! For a safe wrapper, use the `rustfs-mimalloc` crate.
 //!
@@ -47,10 +47,14 @@ pub type size_t = usize;
 // ── Constants ──────────────────────────────────────────────────────────────
 
 /// Numeric mimalloc version from the bundled C header.
-pub const MI_MALLOC_VERSION: c_int = match c_int::from_str_radix(env!("MIMALLOC_VERSION"), 10) {
+pub const MI_MALLOC_VERSION: c_int = match c_int::from_str_radix(env!("RUST_MIMALLOC_VERSION"), 10)
+{
     Ok(version) => version,
     Err(_) => panic!("mimalloc build supplied an invalid version"),
 };
+
+/// Statistics format version, reported as `stat_version` in JSON.
+pub const MI_STAT_VERSION: c_int = 7;
 
 /// Whether this build supports allocation profiling (independent of whether
 /// a profiler has been enabled at runtime).
@@ -832,6 +836,10 @@ unsafe extern "C" {
     pub fn mi_heap_of(p: *const c_void) -> *mut mi_heap_t;
     pub fn mi_heap_contains(heap: *const mi_heap_t, p: *const c_void) -> bool;
     pub fn mi_any_heap_contains(p: *const c_void) -> bool;
+    /// Test whether the address is in a mimalloc heap region. This does not
+    /// establish that it points to the start of a live allocation.
+    #[deprecated(note = "use `mi_any_heap_contains`")]
+    pub fn mi_is_in_heap_region(p: *const c_void) -> bool;
     /// Call only while no thread accesses the heap (including its allocations).
     pub fn mi_heap_set_numa_affinity(heap: *mut mi_heap_t, numa_node: c_int);
     /// Atomically preserve up to 1 MiB of each block from debug-pattern filling.

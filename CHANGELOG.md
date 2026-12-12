@@ -24,6 +24,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 - Export the bundled C header's `MI_MALLOC_VERSION`, plus
   `MI_BIN_SINGLETON` and its compatibility alias `MI_BIN_HUGE` in
   `rustfs-mimalloc-sys`.
+- Expose `MI_STAT_VERSION` for checking the native JSON schema and bind the
+  deprecated `mi_is_in_heap_region` alongside `mi_any_heap_contains`.
 - Bind the four native reserve-allocation functions and expose
   `malloc_reserve` and `zalloc_reserve` on `MiMalloc` and `Heap`. The
   best-effort reservation can reduce copying during later growth.
@@ -33,11 +35,14 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
-- Pin mimalloc dev3 to `54c1ee39` (C version 30703). Inherit the full-page
+- Pin mimalloc dev3 to `1f767f42` (C version 30703). Inherit the full-page
   policy for small over-aligned singleton allocations and simplified native
   tracking of huge OS pages. Eligible single-block pages can grow in place,
   and supported OS-backed reallocations can remap pages. Statistics format 7
   records OS page extensions and remaps.
+- Accept byte-unit suffixes for the guarded allocation size bounds and
+  sampling interval. Use pthread keys for allocator thread-local state with
+  the fixed TLS model when embedding in a pthread-based libc.
 - Refresh the dependency lockfile and raise the release tool's `serde_json`
   requirement to 1.0.157.
 - Remove a redundant hash-table lookup under the Rust profiler's shard lock
@@ -52,6 +57,7 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   can access it after teardown of MinGW's emulated TLS runtime.
 - Enable native pprof stack capture on Linux musl with the compiler unwinder.
 - Preserve usable-size metadata for custom free hooks in release builds.
+- Keep internal Cargo metadata out of the native environment option scan.
 
 ### Validation
 

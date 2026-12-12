@@ -131,6 +131,12 @@ pub fn generate(source: &str) -> Result<(String, usize, usize)> {
     let mut functions = Vec::new();
     for item in &file.items {
         match item {
+            Item::Const(item) if item.ident == "MI_STAT_VERSION" => {
+                let version = api::integer(&item.expr)?;
+                lines.push(format!(
+                    "_Static_assert(MI_STAT_VERSION == {version}, \"statistics version\");"
+                ));
+            }
             Item::Enum(item) if item.ident == "mi_on_page_event_t" => {
                 for variant in &item.variants {
                     let name = &variant.ident;

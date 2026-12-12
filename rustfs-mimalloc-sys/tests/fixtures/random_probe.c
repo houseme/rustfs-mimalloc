@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 
-typedef struct { bool weak; unsigned char seed; } mi_random_ctx_t;
+typedef struct { bool is_weak; unsigned char seed; } mi_random_ctx_t;
 static bool preloading = true, os_ok = true;
 static int os_calls, warnings;
 static bool _mi_preloading(void) { return preloading; }
@@ -29,13 +29,13 @@ static void chacha_init(mi_random_ctx_t* ctx, const uint8_t* key, uintptr_t nonc
 int main(void) {
   mi_random_ctx_t ctx = {false, 0};
   _mi_random_init(&ctx);
-  assert(ctx.weak && os_calls == 0 && warnings == 0);
+  assert(ctx.is_weak && os_calls == 0 && warnings == 0);
   preloading = false;
   _mi_random_init(&ctx);
-  assert(!ctx.weak && ctx.seed == 0x5a && os_calls == 1 && warnings == 0);
+  assert(!ctx.is_weak && ctx.seed == 0x5a && os_calls == 1 && warnings == 0);
   os_ok = false;
   _mi_random_init(&ctx);
   _mi_random_init(&ctx);
-  assert(ctx.weak && os_calls == 3 && warnings == 1);
+  assert(ctx.is_weak && os_calls == 3 && warnings == 1);
   return 0;
 }

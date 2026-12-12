@@ -1,3 +1,60 @@
+# 0.8.1 official Rust API and musl embedding review — 2026-12-12
+
+`git pull --ff-only` confirmed project base `a14c9de`. The mimalloc dev3
+pin moves from `54c1ee39` to `1f767f42` across eight direct commits. Main3
+remains at `a959ed11` and the latest tagged release is v3.7.2. The range
+contains no new PR merge. PR #1531 remains part of the pin. PR #1548
+closed without merging after the size-suffix change landed directly as
+`a192450e`.
+[dev3 comparison](https://github.com/microsoft/mimalloc/compare/54c1ee39c163673fdd8eaabcea4963616213ecde...1f767f420134c7502e0fbe019409db0672a70038),
+[#1531](https://github.com/microsoft/mimalloc/pull/1531),
+[#1548](https://github.com/microsoft/mimalloc/pull/1548)
+
+The official main3 Rust tree is unchanged. On dev3, the official Rust
+code adds a `profile` module, a statistics-version constant, bindings for
+two realloc options and one deprecated region query, and C-header tests.
+It also renames its sys crate to `libmimalloc-sys` in preparation for
+publishing. The C exports and layouts are unchanged in this range.
+This project adds `MI_STAT_VERSION` and the deprecated
+`mi_is_in_heap_region` binding. The experimental profiling ABI and both
+realloc options are already exposed here. The crate names and feature
+configuration follow the existing project interface.
+[Official main3 Rust tree](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust),
+[Official dev3 Rust tree](https://github.com/microsoft/mimalloc/tree/1f767f420134c7502e0fbe019409db0672a70038/contrib/rust)
+
+## Performance review
+
+- The upstream fixed TLS model uses pthread keys for allocator-local state
+  when embedded in a pthread-based libc. In an arm64 Linux musl object
+  built with that model, the old pin emits TLS symbols `__mi_slot_fast`
+  and `__mi_thread_locals`. The new pin emits neither symbol and links to
+  the pthread key functions. The new build also compiles with `weak` and
+  `PAGE_SIZE` macros defined. This covers compilation and code generation.
+  Measuring first allocation and worker teardown requires a runtime with
+  real libc-provided slots and the embedding configuration from #1550.
+  [Embedding discussion](https://github.com/microsoft/mimalloc/issues/1550)
+- Guarded size bounds and the sampling interval accept suffixes such as
+  `2KiB`. Isolated startup processes check all three options, including
+  builds where the secure environment policy suppresses overrides. To
+  tune guarded sampling, measure sample density and allocation-tail
+  latency under the application distribution.
+- `Allocator::grow_zeroed` still clears the returned tail in Rust. For
+  large reserved blocks, compare it with native sized zeroing and track
+  RSS alongside copying and p99. Keep tests for changed alignment and
+  excess usable capacity when evaluating that path.
+
+The generated Windows static-CRT RNG test fixture now uses the upstream
+`is_weak` field. Compile-time Cargo metadata uses `RUST_MIMALLOC_` names
+so native option lookups skip those values. The API inventory checks 202
+Rust functions and 48 option IDs. The C projection checks 193 native
+signatures and the statistics-version constant. macOS workspace tests,
+eight upstream C tests, and static arm64 musl API and option tests passed.
+The upstream FreeBSD QEMU job passed all 16 tests in its secure suite and
+then failed while copying artifacts from the guest with rsync.
+[Upstream FreeBSD job](https://github.com/microsoft/mimalloc/actions/runs/48843516820/job/150189566681)
+
+---
+
 # 0.8.1 reserved growth and page accounting — 2026-12-10
 
 `git pull --ff-only` confirmed project base `d657866`. The mimalloc dev3

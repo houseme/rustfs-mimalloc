@@ -234,7 +234,7 @@ fn main() {
     println!("cargo:include={}", include.display());
     println!("cargo:INCLUDE_DIR={}", include.display());
     println!(
-        "cargo:rustc-env=MIMALLOC_PUBLIC_INCLUDE={}",
+        "cargo:rustc-env=RUST_MIMALLOC_INCLUDE_DIR={}",
         include.display()
     );
 
@@ -252,7 +252,7 @@ fn main() {
         .expect("MI_MALLOC_VERSION must be defined in mimalloc.h");
     assert_eq!(version / 10000, 3, "only mimalloc V3 is supported");
     println!("cargo:version={version}");
-    println!("cargo:rustc-env=MIMALLOC_VERSION={version}");
+    println!("cargo:rustc-env=RUST_MIMALLOC_VERSION={version}");
 }
 
 fn prepare_static_source(out_dir: &Path, windows_static_crt: bool, no_profile: bool) -> PathBuf {
