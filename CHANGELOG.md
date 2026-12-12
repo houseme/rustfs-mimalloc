@@ -47,6 +47,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   requirement to 1.0.157.
 - Remove a redundant hash-table lookup under the Rust profiler's shard lock
   when a tracked allocation moves during reallocation.
+- Route `Allocator::grow_zeroed` from an empty allocation through the native
+  zeroed allocation path to avoid eagerly writing to fresh OS pages.
 
 ### Fixed
 

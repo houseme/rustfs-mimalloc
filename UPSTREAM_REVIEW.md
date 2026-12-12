@@ -1,3 +1,55 @@
+# 0.8.1 zeroed growth from empty allocations — 2026-12-13
+
+`git pull --ff-only` confirmed project base `2e2fb1a`. Microsoft dev3
+still matches the pinned `1f767f42`, and main3 remains at `a959ed11`
+(v3.7.2). The recent merge search found no new PRs. Page accounting
+from PR #1531 and the guarded option changes derived from PR #1548 are
+already included. The C headers and official Rust source have no new
+changes since the previous audit, including the experimental profiler
+bindings and statistics version constant.
+[dev3 comparison](https://github.com/microsoft/mimalloc/compare/1f767f420134c7502e0fbe019409db0672a70038...dev3),
+[official Rust tree](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust),
+[#1531](https://github.com/microsoft/mimalloc/pull/1531),
+[#1548](https://github.com/microsoft/mimalloc/pull/1548)
+
+## Performance review
+
+The shared `Allocator::grow_zeroed` previously allocated an uninitialized
+block and wrote its entire returned span when growing from an empty
+allocation. It now calls the allocator's existing `allocate_zeroed` path.
+This lets mimalloc use fresh zeroed OS pages without writing the payload
+upfront. `MiMallocExcess` still explicitly initializes any extra usable
+capacity it returns.
+
+The macOS arm64 probe used locked release builds with Rust 1.100.1 and the
+same native pin. In each fresh process, it grew a zero-sized `Layout` to
+128 MiB aligned to the OS page size. It queried `mincore` for the 8,192
+payload pages before reading them, then checked zero bytes at the
+beginning, middle, and end, including the end of any extra returned capacity. In the
+baseline/candidate/candidate/baseline sequence, both baseline rounds
+reported 8,192 resident payload pages and both candidate rounds reported
+zero, for each of `MiMalloc`, `&Heap`, and `MiMallocExcess`. The probe
+measures immediate payload residency, without attributing timing or
+whole-process RSS.
+
+The same locked test on Linux arm64 used static musl binaries in an offline
+container. Both baseline rounds reported all 32,768 4 KiB pages resident.
+Both candidate rounds reported 511 resident pages for `MiMalloc` and
+`&Heap`, and 512 for `MiMallocExcess`. All sample reads returned zero.
+
+- For growth from nonempty blocks, compare native sized zeroing with the
+  current tail clear under in-place growth and movement. Include changed
+  alignment and extra usable capacity. Record committed bytes, page faults
+  and latency under both sparse and full writes.
+- For frequent statistics collection, prefer the existing owned or reusable
+  buffers where callers can avoid allocation and copying. Measure JSON
+  formatting cost independently of pprof reporting and allocator latency.
+
+Focused allocator tests, default and all-feature release workspace tests,
+Clippy, rustdoc, API and ABI checks, and the 0.8.1 version check passed.
+
+---
+
 # 0.8.1 official Rust API and musl embedding review — 2026-12-12
 
 `git pull --ff-only` confirmed project base `a14c9de`. The mimalloc dev3

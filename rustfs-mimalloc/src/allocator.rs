@@ -76,6 +76,10 @@ macro_rules! resize_methods {
 
         #[inline]
         unsafe fn grow_zeroed(&self, ptr: NonNull<u8>, old: Layout, new: Layout) -> Block {
+            if old.size() == 0 {
+                // Native zeroed allocation can leave fresh OS pages untouched.
+                return self.allocate_zeroed(new);
+            }
             let allocation = unsafe { resize(self, ptr, old, new, $native) }?;
             unsafe { clear_tail(allocation, old.size()) };
             Ok(allocation)
