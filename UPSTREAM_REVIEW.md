@@ -1,3 +1,42 @@
+# 0.8.1 zeroed growth from nonempty buffers — 2026-12-14
+
+`git pull --ff-only` confirmed project base `de26b4b`. Microsoft dev3
+still matches the pinned `1f767f42`. Main3 remains at `a959ed11` and the
+latest release is v3.7.2. The merge search since December 12 found no new
+PRs. The public C headers and official Rust bindings have no delta from
+the previous audit. The page-accounting and guarded option changes are
+already covered by the current bindings.
+[dev3 comparison](https://github.com/microsoft/mimalloc/compare/1f767f420134c7502e0fbe019409db0672a70038...dev3) ·
+[official main3 Rust source](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust)
+
+## Performance review
+
+The Linux arm64 musl release probe grew an initialized 8 MiB prefix to
+32 MiB. The in-place case reserved 64 MiB. The moved case used the same
+alignment and disabled adjacent expansion and remapping to isolate copying.
+The sample checked the prefix and zeroed tail after measuring. Each
+implementation had 8,192 observations per case in a single pinned process.
+
+| Growth | p99, Rust clear → native sized | Minor faults/op, median | RSS delta, median |
+| --- | ---: | ---: | ---: |
+| In place | 396.5 → 8.2 µs | 139 → 0 | 23.99 → 0 MiB |
+| Copied move | 1,007.0 → 1,030.8 µs | 146 → 146 | 24.01 → 24.02 MiB |
+
+Major faults were zero. RSS was sampled immediately after growth, before
+reading the payload. Initial process-level latency runs exceeded the 5%
+drift gate. The reported interleaved run passed at 1.46% and 3.30% baseline
+p99 drift, respectively. The copied move result falls within that drift.
+
+For callers with a known upper bound, pair `malloc_reserve` or
+`zalloc_reserve` with `rezalloc_sized` on the original heap. The Rust API
+example covers failure cleanup and prefix preservation. The generic
+`Allocator::grow_zeroed` implementation keeps its existing dispatch for
+nonempty blocks. A follow-up comparison should cover first-touch latency
+under full writes, remapping, realignment, and `MiMallocExcess` capacity
+before changing that shared path.
+
+---
+
 # 0.8.1 zeroed growth from empty allocations — 2026-12-13
 
 `git pull --ff-only` confirmed project base `2e2fb1a`. Microsoft dev3

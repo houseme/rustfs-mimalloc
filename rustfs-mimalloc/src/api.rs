@@ -227,6 +227,35 @@ impl MiMalloc {
     /// Resize a live block and zero bytes beyond the saved prefix.
     /// Returns null on failure and leaves the original block live.
     ///
+    /// Pair this with [`Self::malloc_reserve`] when a buffer has a known
+    /// growth limit. Growth may commit fresh zeroed pages in place.
+    ///
+    /// ```
+    /// use rustfs_mimalloc::MiMalloc;
+    /// use rustfs_mimalloc_sys::mi_free;
+    ///
+    /// const INITIAL: usize = 512 * 1024;
+    /// const GROWN: usize = 2 * 1024 * 1024;
+    /// const LIMIT: usize = 4 * 1024 * 1024;
+    ///
+    /// // SAFETY: Initialize the preserved prefix, grow through the same heap,
+    /// // and free whichever pointer remains live.
+    /// unsafe {
+    ///     let original = MiMalloc::malloc_reserve(INITIAL, LIMIT);
+    ///     assert!(!original.is_null());
+    ///     original.write_bytes(0x5a, INITIAL);
+    ///     let grown = MiMalloc::rezalloc_sized(original, INITIAL, GROWN);
+    ///     if grown.is_null() {
+    ///         mi_free(original.cast());
+    ///         panic!("buffer growth failed");
+    ///     }
+    ///     assert_eq!(grown.read(), 0x5a);
+    ///     assert_eq!(grown.add(INITIAL).read(), 0);
+    ///     assert_eq!(grown.add(GROWN - 1).read(), 0);
+    ///     mi_free(grown.cast());
+    /// }
+    /// ```
+    ///
     /// # Safety
     /// Pass null or a live, exclusively owned mimalloc block. Set `old_size`
     /// to the prefix length to preserve. Retained uninitialized bytes stay

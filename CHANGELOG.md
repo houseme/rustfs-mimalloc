@@ -63,6 +63,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Validation
 
+- Document reserved-buffer growth with native sized zeroing and record
+  the nonempty in-place and copied-growth latency, page fault and RSS results.
 - Check C and Rust statistics constants, linked version parity, and native
   aligned profiling with sampling enabled and disabled.
 - Account for page-refill sampling in the aligned profiling regression
