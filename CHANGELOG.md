@@ -35,6 +35,10 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
+- Track live samples with one hash-table lookup per successful insertion.
+  Update the atomic membership bit only when its first pointer is added.
+- Refresh workspace dependencies, including `cc`, `rustls`, and `tar`.
+
 - Pin mimalloc dev3 to `dc306530` (C version 30703). Inherit the full-page
   policy for small over-aligned singleton allocations and simplified native
   tracking of huge OS pages. Eligible single-block pages can grow in place,
@@ -51,6 +55,9 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   zeroed allocation path to avoid eagerly writing to fresh OS pages.
 
 ### Fixed
+
+- Keep pprof addresses mapped when a shorter overlapping code segment ends
+  inside a longer segment.
 
 - Publish delayed arena purge requests after making the range available,
   so a concurrent purger can claim the freed slices.

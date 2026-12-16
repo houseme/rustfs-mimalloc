@@ -97,6 +97,7 @@ struct PprofMemoryBuilder<'a> {
     frames: HashMap<usize, (Arc<MemoryFrame>, u64)>,
     // Sorted independently from the pprof mappings, whose first entry is the main binary.
     mapping_ranges: Vec<(u64, u64, usize)>,
+    overlapping_mappings: bool,
     mapping_seen: Vec<bool>,
     delta_label: Label,
     live_heap: bool,
@@ -127,6 +128,7 @@ impl<'a> PprofMemoryBuilder<'a> {
             locations: HashMap::new(),
             frames: HashMap::new(),
             mapping_ranges: Vec::new(),
+            overlapping_mappings: false,
             mapping_seen: Vec::new(),
             live_heap,
         };
@@ -200,6 +202,10 @@ impl<'a> PprofMemoryBuilder<'a> {
             self.mapping_seen.push(false);
         }
         self.mapping_ranges.sort_unstable_by_key(|range| range.0);
+        self.overlapping_mappings = self
+            .mapping_ranges
+            .windows(2)
+            .any(|pair| pair[0].1 > pair[1].0);
     }
 
     fn mapping_index(&self, address: u64) -> Option<usize> {
@@ -211,7 +217,16 @@ impl<'a> PprofMemoryBuilder<'a> {
             .partition_point(|range| range.0 <= address)
             .checked_sub(1)?;
         let (_, limit, mapping) = self.mapping_ranges[index];
-        (address < limit).then_some(mapping)
+        if address < limit {
+            return Some(mapping);
+        }
+        if self.overlapping_mappings {
+            return self.mapping_ranges[..index]
+                .iter()
+                .rfind(|range| address < range.1)
+                .map(|range| range.2);
+        }
+        None
     }
 
     fn add_string(&mut self, value: &'a str) -> i64 {
@@ -760,5 +775,23 @@ mod tests {
             "_ZN4demo3runE"
         );
         assert_eq!(profile.string_table[function.filename as usize], "demo.rs");
+    }
+
+    #[test]
+    fn mapping_lookup_falls_back_to_a_covering_segment() {
+        let segment = |memory_start, memory_limit| MemoryMapping {
+            memory_start,
+            memory_limit,
+            file_offset: 0,
+            filename: "app".into(),
+            build_id: String::new(),
+        };
+        let mappings = [segment(0x1000, 0x5000), segment(0x2000, 0x3000)];
+        let mut builder = PprofMemoryBuilder::new(1024, 0, false);
+        builder.add_mappings(&mappings);
+
+        assert_eq!(builder.mapping_index(0x2800), Some(1));
+        assert_eq!(builder.mapping_index(0x3000), Some(0));
+        assert_eq!(builder.mapping_index(0x5000), None);
     }
 }

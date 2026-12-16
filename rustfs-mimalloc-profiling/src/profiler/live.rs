@@ -2,7 +2,7 @@
 //! cross-thread frees have the same ownership rules as same-thread frees.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     sync::{
         Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -121,15 +121,31 @@ fn shard_and_bit(pointer: usize) -> (usize, usize) {
 }
 
 impl LiveMap {
-    fn has_capacity(&self) -> bool {
+    fn try_insert(
+        &mut self,
+        shard: &LiveShard,
+        bit: usize,
+        pointer: usize,
+        sample: LiveAllocationSample,
+    ) -> bool {
         // Tombstones can reduce HashMap's insertion capacity after churn.
         // Never let an allocator hook grow or rebuild the backing table.
-        self.samples.len() < self.capacity && self.samples.len() < self.samples.capacity()
-    }
-    fn add_membership(&mut self, shard: &LiveShard, bit: usize) {
+        if self.samples.len() >= self.capacity || self.samples.len() >= self.samples.capacity() {
+            return false;
+        }
+        let Entry::Vacant(slot) = self.samples.entry(pointer) else {
+            return false;
+        };
+        slot.insert(LiveEntry {
+            sample,
+            reallocating: false,
+        });
+        if self.membership_counts[bit] == 0 {
+            shard.membership.fetch_or(1_u64 << bit, Ordering::Release);
+        }
         self.membership_counts[bit] += 1;
-        shard.membership.fetch_or(1_u64 << bit, Ordering::Release);
         shard.count.fetch_add(1, Ordering::Relaxed);
+        true
     }
 
     fn remove_membership(&mut self, shard: &LiveShard, bit: usize) {
@@ -161,22 +177,18 @@ pub(super) fn record(pointer: usize, stack: StackKey, weight: SampleWeight, gene
     if !enabled() || !session_is_current(generation) {
         return;
     }
-    if !entries.has_capacity() || entries.samples.contains_key(&pointer) {
-        DROPPED.fetch_add(1, Ordering::Relaxed);
-        return;
-    }
-    entries.samples.insert(
+    if !entries.try_insert(
+        shard,
+        bit,
         pointer,
-        LiveEntry {
-            sample: LiveAllocationSample {
-                stack,
-                weighted_objects: weight.weighted_objects,
-                weighted_bytes: weight.weighted_bytes,
-            },
-            reallocating: false,
+        LiveAllocationSample {
+            stack,
+            weighted_objects: weight.weighted_objects,
+            weighted_bytes: weight.weighted_bytes,
         },
-    );
-    entries.add_membership(shard, bit);
+    ) {
+        DROPPED.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 pub(super) fn remove(pointer: usize) {
@@ -294,18 +306,9 @@ pub(super) fn transfer_sample(pointer: usize, sample: LiveAllocationSample, gene
     if !enabled() || !session_is_current(generation) {
         return;
     }
-    if !entries.has_capacity() || entries.samples.contains_key(&pointer) {
+    if !entries.try_insert(shard, bit, pointer, sample) {
         DROPPED.fetch_add(1, Ordering::Relaxed);
-        return;
     }
-    entries.samples.insert(
-        pointer,
-        LiveEntry {
-            sample,
-            reallocating: false,
-        },
-    );
-    entries.add_membership(shard, bit);
 }
 
 #[cfg(all(test, not(feature = "no_hooks")))]
