@@ -1,3 +1,27 @@
+# 0.8.1 delayed arena purge review — 2026-12-17
+
+`git pull --ff-only` confirmed project base `f929851`. The dev3 pin
+advances from `1f767f42` to `dc306530` by one direct commit. Main3 remains
+at `a959ed11` and the latest tagged release is v3.7.2. The merge search
+since December 14 found no new PRs. The public C headers and official
+Rust source have no changes in this range.
+[Upstream diff](https://github.com/microsoft/mimalloc/compare/1f767f420134c7502e0fbe019409db0672a70038...dc306530b57b12e3ab93d10bc176c8a2d2d2fc79) ·
+[Official Rust source](https://github.com/microsoft/mimalloc/tree/main3/contrib/rust)
+
+The delayed purge path publishes its request after marking the slices as
+free. This closes a window where the concurrent purger could clear the
+request while the range was still unavailable. Immediate purge executes
+before releasing ownership of the range.
+
+For workloads that free arena-backed buffers in bursts, prioritize
+measuring time to RSS recovery and p99 allocation latency while varying
+purge delay and concurrent collection. Track purged bytes and page faults
+alongside RSS so that prompt reclamation can be weighed against reuse
+costs. The existing nonempty growth measurements remain scoped to the
+previous pin and the reserved and copied growth paths.
+
+---
+
 # 0.8.1 zeroed growth from nonempty buffers — 2026-12-14
 
 `git pull --ff-only` confirmed project base `de26b4b`. Microsoft dev3

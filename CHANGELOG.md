@@ -35,7 +35,7 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
-- Pin mimalloc dev3 to `1f767f42` (C version 30703). Inherit the full-page
+- Pin mimalloc dev3 to `dc306530` (C version 30703). Inherit the full-page
   policy for small over-aligned singleton allocations and simplified native
   tracking of huge OS pages. Eligible single-block pages can grow in place,
   and supported OS-backed reallocations can remap pages. Statistics format 7
@@ -52,6 +52,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Fixed
 
+- Publish delayed arena purge requests after making the range available,
+  so a concurrent purger can claim the freed slices.
 - Native profiling reports the user-facing pointer and requested size for
   offset-aligned, promoted size-class and over-aligned singleton allocations.
   Allocation and free callbacks use the same pointer.
