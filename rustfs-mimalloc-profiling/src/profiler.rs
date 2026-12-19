@@ -19,7 +19,7 @@ use std::{
     collections::{HashMap, VecDeque},
     hash::{Hash, Hasher},
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Instant,
@@ -270,6 +270,22 @@ impl TlsSampleBuffer {
     }
 }
 
+// Report drains and snapshots only copy preallocated records while locked.
+// Give short overlaps a chance to finish without parking an allocator thread.
+// A preempted reporter must never cause an unbounded spin in an allocation hook.
+#[inline]
+fn try_lock_for_sample<T>(lock: &Mutex<T>) -> Option<MutexGuard<'_, T>> {
+    let mut result = lock.try_lock();
+    for _ in 0..32 {
+        if !matches!(result, Err(TryLockError::WouldBlock)) {
+            break;
+        }
+        std::hint::spin_loop();
+        result = lock.try_lock();
+    }
+    result.ok()
+}
+
 #[derive(Debug)]
 struct RegisteredTlsSampleBuffer {
     id: Cell<Option<usize>>,
@@ -300,7 +316,7 @@ impl RegisteredTlsSampleBuffer {
         // contention miss is counted as a dropped event, never hidden in an
         // unregistered ring waiting for this thread to allocate again.
         self.ensure_registered()?;
-        self.buffer.try_lock().ok()
+        try_lock_for_sample(&self.buffer)
     }
 }
 
@@ -1486,7 +1502,9 @@ fn lock_for_report_drain<'a, T>(
 fn drain_recorded_samples_into(out: &mut Vec<RecordedAllocationSample>, limit: usize) -> usize {
     let before = out.len();
     let mut remaining = limit;
-    if remaining == 0 {
+    // A handoff reserves slots before publishing records. A later handoff
+    // remains visible to the next pass. Empty reports need no shard locks.
+    if remaining == 0 || GLOBAL_BUFFERED_SAMPLE_COUNT.load(Ordering::Relaxed) == 0 {
         return 0;
     }
 
@@ -2873,6 +2891,29 @@ mod tests {
             capacity < 1_000_000,
             "sparse source must not reserve the drain limit"
         );
+    }
+
+    #[test]
+    fn sample_admission_gives_up_on_a_held_lock_and_recovers() {
+        let lock = Mutex::new(42);
+        let held = lock.lock().unwrap();
+        assert!(try_lock_for_sample(&lock).is_none());
+        drop(held);
+        assert_eq!(*try_lock_for_sample(&lock).unwrap(), 42);
+    }
+
+    #[test]
+    fn empty_global_drain_keeps_its_cursor_and_accepts_the_next_handoff() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        clear_test_buffers();
+        let mut out = Vec::new();
+        assert_eq!(drain_recorded_samples_into(&mut out, 1), 0);
+        assert_eq!(NEXT_DRAINED_SAMPLE_SHARD.load(Ordering::Relaxed), 0);
+        let stack = StackKey::from_parts([5; MAX_CAPTURE_DEPTH], 1);
+        push_global_test_samples([test_sample(stack)]);
+        assert_eq!(drain_recorded_samples_into(&mut out, 1), 1);
+        assert_eq!(out[0].stack, stack);
+        clear_test_buffers();
     }
 
     #[test]

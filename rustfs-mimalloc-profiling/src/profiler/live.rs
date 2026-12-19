@@ -11,7 +11,7 @@ use std::{
 
 use super::{
     HOT_ALLOCATION_STATE, SampleWeight, StackKey, session_is_current, splitmix64,
-    with_profiler_suppressed,
+    try_lock_for_sample, with_profiler_suppressed,
 };
 use crate::{Error, Result};
 
@@ -181,7 +181,7 @@ pub(super) fn record(pointer: usize, stack: StackKey, weight: SampleWeight, gene
     };
     let (index, bit) = shard_and_bit(pointer);
     let shard = &shards[index];
-    let Ok(mut entries) = shard.entries.try_lock() else {
+    let Some(mut entries) = try_lock_for_sample(&shard.entries) else {
         // Contention drops are only charged to the event's own session: a
         // boundary-crossing in-flight hit must not inflate the successor
         // session's dropped-sample diagnostics (the counter resets in prepare).

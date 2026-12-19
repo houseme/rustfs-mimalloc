@@ -1,6 +1,6 @@
 //! Stats, options, version, and process information APIs.
 
-use crate::{MiMalloc, MiString, ordinary_realloc_covers};
+use crate::{MiMalloc, MiString, ordinary_alloc_covers};
 use core::ffi::{CStr, c_void};
 use core::ptr::NonNull;
 
@@ -130,7 +130,10 @@ impl MiMalloc {
         let mut usable = 0;
         let ptr = unsafe {
             // Offset allocations can be misaligned even at word granularity.
-            if ordinary_realloc_covers(ptr, alignment, new_size) {
+            if ordinary_alloc_covers(alignment, new_size)
+                && alignment.is_power_of_two()
+                && ptr.addr() & (alignment - 1) == 0
+            {
                 rustfs_mimalloc_sys::mi_urealloc(
                     ptr.cast(),
                     new_size,

@@ -493,8 +493,11 @@ forwards the original size and alignment to `mi_free_sized_aligned`.
 
 The standard `Allocator` API also permits a change in alignment. During
 growth and shrinkage, `MiMalloc`, `MiMallocExcess` and `&Heap` use ordinary
-reallocation only when both the current address and a possible replacement
-satisfy the new layout. The aligned path handles stricter requirements.
+reallocation for word alignment and below. These allocators never return
+offset blocks. For higher alignment, both the old layout and the native
+guarantee for the new size must suffice to take this path. The raw
+`realloc_aligned_with_usable_size` API also accepts offset blocks and checks
+the actual address before attempting ordinary reallocation.
 
 ### Resize benchmarks and cross-thread stress
 

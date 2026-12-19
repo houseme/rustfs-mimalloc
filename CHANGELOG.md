@@ -12,11 +12,17 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Fixed
 
+- Avoid redundant address and power-of-two checks on word-aligned allocator
+  resizes while preserving the raw API's checks for offset blocks.
+- Validate Linux native profiling frames in optimized builds without line
+  tables. Debug and source-enabled runs still require source file and line data.
 - On worker exit, use available capacity across recorder shards before
   discarding pending samples. Count only the remaining overflow as dropped.
 
 ### Changed
 
+- Retry brief sample admission conflicts without parking allocator threads,
+  and skip global recorder locks on empty drains.
 - Use the existing input borrow to keep frames alive during pprof encoding,
   avoiding one atomic reference-count increment and decrement per unique frame.
 - Dispatch standard allocator resizes to ordinary mimalloc entry points

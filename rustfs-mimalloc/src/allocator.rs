@@ -3,7 +3,7 @@ use core::{
     ptr::NonNull,
 };
 
-use crate::{MiMalloc, heap::Heap, ordinary_alloc_covers, ordinary_realloc_covers};
+use crate::{MI_MAX_ALIGN_SIZE, MI_WORD_ALIGN, MiMalloc, heap::Heap, ordinary_alloc_covers};
 use rustfs_mimalloc_sys as sys;
 
 /// A mimalloc allocator that exposes the full usable size of each allocation.
@@ -49,13 +49,13 @@ unsafe fn clear_tail(block: NonNull<[u8]>, initialized: usize) {
     }
 }
 
-#[inline]
+#[inline(always)]
 unsafe fn resize<A: Allocator>(
     allocator: &A,
     ptr: NonNull<u8>,
     old: Layout,
     new: Layout,
-    native: unsafe fn(&A, *mut u8, Layout) -> Block,
+    native: unsafe fn(&A, *mut u8, Layout, Layout) -> Block,
 ) -> Block {
     if old.size() == 0 {
         return allocator.allocate(new);
@@ -64,7 +64,19 @@ unsafe fn resize<A: Allocator>(
         unsafe { free(ptr, old) };
         return Ok(empty(new));
     }
-    unsafe { native(allocator, ptr.as_ptr(), new) }
+    // SAFETY: Both layouts are nonempty and ptr belongs to this allocator.
+    unsafe { native(allocator, ptr.as_ptr(), old, new) }
+}
+
+#[inline]
+fn ordinary_resize_covers(old: Layout, new: Layout) -> bool {
+    // Allocator never creates offset blocks. Word alignment is unconditional
+    // and Layout already guarantees powers of two. For stricter alignments
+    // check both an in-place resize and a replacement returned by malloc.
+    new.align() <= MI_WORD_ALIGN
+        || (new.align() <= MI_MAX_ALIGN_SIZE
+            && new.align() <= old.align()
+            && new.align() <= new.size())
 }
 
 macro_rules! resize_methods {
@@ -93,11 +105,11 @@ macro_rules! resize_methods {
 }
 
 #[inline]
-unsafe fn resize_global(_: &MiMalloc, ptr: *mut u8, layout: Layout) -> Block {
+unsafe fn resize_global(_: &MiMalloc, ptr: *mut u8, old: Layout, layout: Layout) -> Block {
     // SAFETY: resize passes a live allocation and a nonzero size. Both
     // in-place and moving reallocations must satisfy the new alignment.
     let resized = unsafe {
-        if ordinary_realloc_covers(ptr, layout.align(), layout.size()) {
+        if ordinary_resize_covers(old, layout) {
             sys::mi_realloc(ptr.cast(), layout.size())
         } else {
             sys::mi_realloc_aligned(ptr.cast(), layout.size(), layout.align())
@@ -137,11 +149,29 @@ unsafe impl Allocator for MiMalloc {
 }
 
 #[inline]
-unsafe fn resize_excess(_: &MiMallocExcess, ptr: *mut u8, layout: Layout) -> Block {
-    let (resized, usable) =
-        unsafe { MiMalloc::realloc_aligned_with_usable_size(ptr, layout.size(), layout.align()) }
-            .ok_or(AllocError)?;
-    block(resized.as_ptr(), usable)
+unsafe fn resize_excess(_: &MiMallocExcess, ptr: *mut u8, old: Layout, layout: Layout) -> Block {
+    let mut usable = 0;
+    // SAFETY: The block is live and exclusively owned. Both native calls
+    // return the accessible capacity and keep the original on failure.
+    let resized = unsafe {
+        if ordinary_resize_covers(old, layout) {
+            sys::mi_urealloc(
+                ptr.cast(),
+                layout.size(),
+                core::ptr::null_mut(),
+                &mut usable,
+            )
+        } else {
+            sys::mi_urealloc_aligned(
+                ptr.cast(),
+                layout.size(),
+                layout.align(),
+                core::ptr::null_mut(),
+                &mut usable,
+            )
+        }
+    };
+    block(resized.cast(), usable)
 }
 
 // SAFETY: The native usable-size APIs report the accessible extent.
@@ -191,10 +221,10 @@ unsafe impl Allocator for MiMallocExcess {
 }
 
 #[inline]
-unsafe fn resize_heap(heap: &&Heap, ptr: *mut u8, layout: Layout) -> Block {
+unsafe fn resize_heap(heap: &&Heap, ptr: *mut u8, old: Layout, layout: Layout) -> Block {
     // SAFETY: The borrowed heap owns the live block throughout the resize.
     let resized = unsafe {
-        if ordinary_realloc_covers(ptr, layout.align(), layout.size()) {
+        if ordinary_resize_covers(old, layout) {
             heap.realloc(ptr, layout.size())
         } else {
             heap.realloc_aligned(ptr, layout.size(), layout.align())
@@ -320,6 +350,45 @@ mod tests {
         exercise(MiMalloc);
         exercise(MiMallocExcess);
         exercise(&Heap::new().unwrap());
+    }
+
+    #[test]
+    fn excess_resize_reports_exact_capacity_and_keeps_initialized_bytes() {
+        let mut old = Layout::from_size_align(73, 8).unwrap();
+        let mut block = MiMallocExcess.allocate_zeroed(old).unwrap();
+        for (size, align) in [
+            (79, 8),
+            (73, 8),
+            (79, 16),
+            (73, 16),
+            (8, 1),
+            (9, 8),
+            (7, 16),
+        ] {
+            let new = Layout::from_size_align(size, align).unwrap();
+            // SAFETY: Each resize uses the previously returned live block
+            // and its requested layout. Only read the preserved prefix.
+            unsafe {
+                block.cast::<u8>().as_ptr().write_bytes(0x5a, block.len());
+                block = if new.size() >= old.size() {
+                    MiMallocExcess.grow(block.cast(), old, new).unwrap()
+                } else {
+                    MiMallocExcess.shrink(block.cast(), old, new).unwrap()
+                };
+                let ptr = block.cast::<u8>().as_ptr();
+                assert_eq!(ptr.addr() % align, 0);
+                assert!(block.len() >= size);
+                assert_eq!(block.len(), MiMalloc::usable_size(ptr));
+                assert!(
+                    core::slice::from_raw_parts(ptr, old.size().min(size))
+                        .iter()
+                        .all(|&byte| byte == 0x5a)
+                );
+            }
+            old = new;
+        }
+        // SAFETY: The last successful resize returned this live block.
+        unsafe { MiMallocExcess.deallocate(block.cast(), old) };
     }
 
     #[test]

@@ -54,13 +54,6 @@ const fn ordinary_alloc_covers(align: usize, size: usize) -> bool {
     align <= MI_MAX_ALIGN_SIZE && (align <= MI_WORD_ALIGN || size >= align)
 }
 
-/// A resize may keep the old address or return a new allocation. Unlike
-/// GlobalAlloc, the Allocator and raw APIs permit a change in alignment.
-#[inline]
-fn ordinary_realloc_covers(ptr: *mut u8, align: usize, size: usize) -> bool {
-    ordinary_alloc_covers(align, size) && align.is_power_of_two() && ptr.addr() & (align - 1) == 0
-}
-
 // ── GlobalAlloc: hot path — zero indirection ────────────────────────────────
 
 unsafe impl GlobalAlloc for MiMalloc {

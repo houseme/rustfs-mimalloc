@@ -113,6 +113,13 @@ Byte counters track colliding addresses under the shard lock. A saturated
 counter pins its bit until the session is cleared, allowing extra lookups
 while preserving removals. The locked map remains authoritative.
 
+When an insertion collides with a TLS drain or a live snapshot, the hook
+retries the non-blocking lock up to 32 times with a CPU spin hint. It never
+parks waiting to admit a sample. Persistent contention and capacity limits
+still count as drops. Removals keep their blocking lock so a tracked free
+cannot disappear. A report skips the global shard scan when there are no
+reserved slots. Concurrent handoffs remain available to the next drain.
+
 Instruction addresses, source metadata and interval/live snapshot semantics
 remain unchanged. The pprof sample label `__delta__="false"` identifies interval
 samples for compatible consumers without depending on an uploader. Profiler
