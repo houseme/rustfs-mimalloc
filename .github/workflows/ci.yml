@@ -464,7 +464,7 @@ jobs:
       - name: Check doc links (rustfs-mimalloc-sys)
         run: cargo rustdoc --locked -p rustfs-mimalloc-sys -- -D warnings
 
-  # ── Bench (compile-only, no execution) ─────────────────────────────────────
+  # ── Benchmark build and scheduled correctness checks ────────────────────────
 
   bench:
     name: Bench (compile check)
@@ -479,3 +479,11 @@ jobs:
 
       - name: Build benchmarks
         run: cargo bench --locked --no-run
+
+      - name: Exercise allocator workloads on the daily run
+        if: github.event_name == 'schedule'
+        run: |
+          cargo bench --locked -p rustfs-mimalloc --bench alloc -- --test
+          cargo test --locked --release -p rustfs-mimalloc --test allocator_stress -- --ignored --nocapture
+          cargo test --locked --release -p rustfs-mimalloc --features secure,debug,no_profile --test allocator_stress -- --ignored --nocapture
+          cargo test --locked --release -p rustfs-mimalloc-profiling --test pressure --test profiling -- --ignored --nocapture

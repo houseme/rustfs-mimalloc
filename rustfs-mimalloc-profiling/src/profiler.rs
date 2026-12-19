@@ -218,18 +218,16 @@ struct RecordedAllocationSample {
 
 #[derive(Debug)]
 struct TlsSampleBuffer {
-    samples: [Option<RecordedAllocationSample>; TLS_SAMPLE_RING_CAPACITY],
-    head: usize,
-    len: usize,
+    samples: VecDeque<RecordedAllocationSample>,
     generation: u64,
 }
 
 impl TlsSampleBuffer {
     fn new() -> Self {
         Self {
-            samples: [None; TLS_SAMPLE_RING_CAPACITY],
-            head: 0,
-            len: 0,
+            // Allocate the fixed ring directly on the heap. Constructing a
+            // 64-stack array by value can exhaust a small worker stack.
+            samples: VecDeque::with_capacity(TLS_SAMPLE_RING_CAPACITY),
             generation: HOT_ALLOCATION_STATE
                 .sampling_config_generation
                 .load(Ordering::Acquire),
@@ -237,15 +235,15 @@ impl TlsSampleBuffer {
     }
 
     fn len(&self) -> usize {
-        self.len
+        self.samples.len()
     }
 
     fn is_empty(&self) -> bool {
-        self.len == 0
+        self.samples.is_empty()
     }
 
     fn is_full(&self) -> bool {
-        self.len == TLS_SAMPLE_RING_CAPACITY
+        self.len() == TLS_SAMPLE_RING_CAPACITY
     }
 
     fn push(&mut self, sample: RecordedAllocationSample) -> bool {
@@ -253,18 +251,12 @@ impl TlsSampleBuffer {
             return false;
         }
 
-        let tail = (self.head + self.len) % TLS_SAMPLE_RING_CAPACITY;
-        self.samples[tail] = Some(sample);
-        self.len += 1;
+        self.samples.push_back(sample);
         true
     }
 
     fn clear(&mut self) {
-        for offset in 0..self.len {
-            self.samples[(self.head + offset) % TLS_SAMPLE_RING_CAPACITY] = None;
-        }
-        self.head = 0;
-        self.len = 0;
+        self.samples.clear();
     }
 
     fn drain_into(
@@ -272,15 +264,8 @@ impl TlsSampleBuffer {
         out: &mut impl Extend<RecordedAllocationSample>,
         limit: usize,
     ) -> usize {
-        let drained = self.len.min(limit);
-        for offset in 0..drained {
-            let slot = (self.head + offset) % TLS_SAMPLE_RING_CAPACITY;
-            if let Some(sample) = self.samples[slot].take() {
-                out.extend(std::iter::once(sample));
-            }
-        }
-        self.head = (self.head + drained) % TLS_SAMPLE_RING_CAPACITY;
-        self.len -= drained;
+        let drained = self.len().min(limit);
+        out.extend(self.samples.drain(..drained));
         drained
     }
 }
@@ -1016,11 +1001,7 @@ fn record_allocation_interval_end(
         // allocation; counting all crossed intervals is unnecessary.
         state.remaining_bytes = next_poisson_interval(interval, &mut state.rng_state);
         sampler.set(state);
-        record_sample(
-            ptr,
-            SampleWeight::for_allocation(size, interval),
-            generation,
-        );
+        record_sample(ptr, size, interval, generation);
     }
 }
 
@@ -1085,7 +1066,7 @@ fn record_live_reallocation(
 /// because only sampled allocations reach it.
 #[cold]
 #[inline(never)]
-fn record_sample(ptr: *mut u8, weight: SampleWeight, generation: u64) {
+fn record_sample(ptr: *mut u8, size: u64, interval: u64, generation: u64) {
     let tracking_live = live::enabled() && !ptr.is_null();
     // Skip the unwinder when the event's session already ended (for example a
     // straggler racing a restart). This is advisory only: the authoritative
@@ -1094,7 +1075,27 @@ fn record_sample(ptr: *mut u8, weight: SampleWeight, generation: u64) {
     if !session_is_current(generation) {
         return;
     }
-    // Capture before taking the ring lock: unwinding is the slowest step of a
+    // A full global queue alone is insufficient: this worker may have local
+    // space, and live samples have a separate budget. Check the ring only
+    // under pressure and release its lock before any stack capture.
+    if !tracking_live
+        && global_queue_full()
+        && TLS_SAMPLE_BUFFER
+            .try_with(|local| {
+                local
+                    .buffer
+                    .try_lock()
+                    .is_ok_and(|ring| ring.generation == generation && ring.is_full())
+            })
+            .unwrap_or(false)
+    {
+        if session_is_current(generation) {
+            DROPPED_SAMPLES.fetch_add(1, Ordering::Relaxed);
+        }
+        return;
+    }
+    let weight = SampleWeight::for_allocation(size, interval);
+    // Capture outside the ring lock: unwinding is the slowest step of a
     // sample and a concurrent report() drain may be waiting on the same TLS
     // ring. The under-lock session check still rejects stacks captured for a
     // stale session, so capture-before-lock cannot admit foreign samples.
@@ -1296,44 +1297,42 @@ fn drop_tls_samples(buffer: &mut TlsSampleBuffer) {
 }
 
 fn flush_tls_samples(buffer: &mut TlsSampleBuffer) -> bool {
-    flush_tls_samples_to_global(buffer, GlobalSampleShardLock::Try)
+    if buffer.is_empty() {
+        return true;
+    }
+    let index =
+        NEXT_RECORDED_SAMPLE_SHARD.fetch_add(1, Ordering::Relaxed) % RECORDED_SAMPLE_SHARD_COUNT;
+    let Ok(mut samples) = RECORDED_SAMPLE_SHARDS[index].try_lock() else {
+        return false;
+    };
+    flush_tls_samples_to_global(buffer, &mut samples)
 }
 
 fn flush_tls_samples_on_exit(buffer: &mut TlsSampleBuffer) -> bool {
-    flush_tls_samples_to_global(buffer, GlobalSampleShardLock::Blocking)
-}
-
-#[derive(Debug, Copy, Clone)]
-enum GlobalSampleShardLock {
-    Try,
-    Blocking,
+    if buffer.is_empty() {
+        return true;
+    }
+    // No future allocation can retry this handoff. Visit at most one full
+    // rotation, holding only one shard at a time, even under concurrent exits.
+    let start =
+        NEXT_RECORDED_SAMPLE_SHARD.fetch_add(1, Ordering::Relaxed) % RECORDED_SAMPLE_SHARD_COUNT;
+    for offset in 0..RECORDED_SAMPLE_SHARD_COUNT {
+        let shard = &RECORDED_SAMPLE_SHARDS[(start + offset) % RECORDED_SAMPLE_SHARD_COUNT];
+        let mut samples = shard.lock().unwrap_or_else(|err| err.into_inner());
+        if flush_tls_samples_to_global(buffer, &mut samples) {
+            return true;
+        }
+        if global_queue_full() {
+            break;
+        }
+    }
+    false
 }
 
 fn flush_tls_samples_to_global(
     buffer: &mut TlsSampleBuffer,
-    lock_mode: GlobalSampleShardLock,
+    samples: &mut VecDeque<RecordedAllocationSample>,
 ) -> bool {
-    if buffer.is_empty() {
-        return true;
-    }
-
-    let shard_index =
-        NEXT_RECORDED_SAMPLE_SHARD.fetch_add(1, Ordering::Relaxed) % RECORDED_SAMPLE_SHARD_COUNT;
-    let mut samples = match lock_mode {
-        GlobalSampleShardLock::Try => {
-            let Ok(samples) = RECORDED_SAMPLE_SHARDS[shard_index].try_lock() else {
-                return false;
-            };
-            samples
-        }
-        GlobalSampleShardLock::Blocking => {
-            let Ok(samples) = RECORDED_SAMPLE_SHARDS[shard_index].lock() else {
-                return false;
-            };
-            samples
-        }
-    };
-
     // Generation validation and reservations belong inside the shard lock.
     // Initialization clears each shard under the same lock before resetting
     // the global count, so an old flush cannot reserve slots in a new session.
@@ -1350,27 +1349,26 @@ fn flush_tls_samples_to_global(
             .load(Ordering::Acquire);
         return true;
     }
-    let reserved_slots = reserve_global_sample_slots(buffer.len());
+    // Reserve only the slots this shard can actually use. Reserving a full
+    // ring first can transiently deny another worker its share of the queue.
+    let available = samples.capacity() - samples.len();
+    if available == 0 {
+        return false;
+    }
+    let reserved_slots = reserve_global_sample_slots(buffer.len().min(available));
     if reserved_slots == 0 {
         return false;
     }
 
-    // Keep handoffs inside the storage allocated during initialization, even
-    // when contention makes occupancy uneven across shards.
-    let writable_slots = reserved_slots.min(samples.capacity().saturating_sub(samples.len()));
-    let flushed = buffer.drain_into(&mut *samples, writable_slots);
-    if flushed < reserved_slots {
-        release_global_sample_slots(reserved_slots - flushed);
-    }
-    if flushed > 0 {
-        FLUSH_COUNT.fetch_add(1, Ordering::Relaxed);
-        FLUSHED_SAMPLE_COUNT.fetch_add(flushed as u64, Ordering::Relaxed);
-    }
-    if !buffer.is_empty() {
-        return false;
-    }
+    let flushed = buffer.drain_into(samples, reserved_slots);
+    FLUSH_COUNT.fetch_add(1, Ordering::Relaxed);
+    FLUSHED_SAMPLE_COUNT.fetch_add(flushed as u64, Ordering::Relaxed);
+    buffer.is_empty()
+}
 
-    flushed > 0
+fn global_queue_full() -> bool {
+    GLOBAL_BUFFERED_SAMPLE_COUNT.load(Ordering::Relaxed)
+        >= MAX_RECORDED_SAMPLES.load(Ordering::Relaxed)
 }
 
 fn reserve_global_sample_slots(wanted: usize) -> usize {
@@ -2226,8 +2224,8 @@ mod tests {
             .load(Ordering::Acquire);
         let stack = StackKey::from_parts([42; MAX_CAPTURE_DEPTH], 1);
         let pointer = 100;
-        let mut collisions = (101..)
-            .filter(|other| splitmix64(*other as u64) % 4096 == splitmix64(pointer as u64) % 4096);
+        let mut collisions =
+            (101..).filter(|other| live::shard_and_bit(*other) == live::shard_and_bit(pointer));
         let second = collisions
             .next()
             .expect("second pointer with same shard and membership bit");
@@ -2397,9 +2395,12 @@ mod tests {
     fn mimalloc_stats_reports_global_recorder_counters() {
         let _guard = TEST_LOCK.lock().expect("lock test");
         clear_test_buffers();
+        live::prepare(false, 0).unwrap();
         RECORDED_SAMPLE_COUNT.store(7, Ordering::Relaxed);
         REPORTED_SAMPLE_COUNT.store(5, Ordering::Relaxed);
         REPORT_COUNT.store(2, Ordering::Relaxed);
+        FLUSH_COUNT.store(2, Ordering::Relaxed);
+        FLUSHED_SAMPLE_COUNT.store(4, Ordering::Relaxed);
         DROPPED_SAMPLES.store(3, Ordering::Relaxed);
         LAST_PPROF_ENCODE_ELAPSED_MICROS.store(11, Ordering::Relaxed);
         LAST_REPORT_ELAPSED_MICROS.store(13, Ordering::Relaxed);
@@ -2413,8 +2414,8 @@ mod tests {
                 recorded_samples: 7,
                 reported_samples: 5,
                 reports: 2,
-                flushes: 0,
-                flushed_samples: 0,
+                flushes: 2,
+                flushed_samples: 4,
                 dropped_samples: 3,
                 buffered_samples: Some(0),
                 last_pprof_encode_elapsed_micros: 11,
@@ -3259,6 +3260,87 @@ mod tests {
     }
 
     #[test]
+    fn full_event_queues_preserve_live_hits_and_resume_after_drain() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let previous_seen = HOT_ALLOCATION_STATE
+            .allocator_seen
+            .swap(true, Ordering::Relaxed);
+        let mut profiler = Profiler::start(MimallocConfig {
+            sample_interval_bytes: 1,
+            ring_capacity: 1,
+            live_heap_tracking: true,
+            ..MimallocConfig::default()
+        })
+        .unwrap();
+        let capacity = TLS_SAMPLE_RING_CAPACITY + 1;
+        for _ in 0..capacity {
+            record_allocation(std::ptr::null_mut(), 1024);
+        }
+        assert_eq!(mimalloc_stats().buffered_samples, Some(capacity));
+        // Null pointers represent event-only hits from realloc. A subsequent
+        // live hit still needs its stack even when both queues are full.
+        record_allocation(std::ptr::null_mut(), 1024);
+        let mut payload = [0u8; 1024];
+        record_allocation(payload.as_mut_ptr(), 1024);
+        let stats = mimalloc_stats();
+        assert_eq!(stats.dropped_samples, 2);
+        assert_eq!(stats.recorded_samples, capacity as u64);
+        assert_eq!(stats.live_samples, 1);
+        assert_eq!(stats.dropped_live_samples, 0);
+        profiler.report().unwrap();
+        assert_eq!(mimalloc_stats().reported_samples, capacity as u64);
+        live::remove(payload.as_ptr().addr());
+        record_allocation(std::ptr::null_mut(), 1024);
+        let stats = mimalloc_stats();
+        assert_eq!(stats.live_samples, 0);
+        assert_eq!(stats.buffered_samples, Some(1));
+        assert_eq!(stats.dropped_samples, 2);
+        profiler.stop();
+        HOT_ALLOCATION_STATE
+            .allocator_seen
+            .store(previous_seen, Ordering::Relaxed);
+    }
+
+    #[test]
+    fn thread_exit_uses_remaining_shard_capacity_before_counting_drops() {
+        let _guard = TEST_LOCK.lock().unwrap();
+        let previous_seen = HOT_ALLOCATION_STATE
+            .allocator_seen
+            .swap(true, Ordering::Relaxed);
+        // Model a fresh session with one slot per shard. Earlier tests may
+        // have retained larger backing storage.
+        clear_recorded_samples();
+        let mut profiler = Profiler::start(MimallocConfig {
+            sample_interval_bytes: 1,
+            ring_capacity: RECORDED_SAMPLE_SHARD_COUNT,
+            ..MimallocConfig::default()
+        })
+        .unwrap();
+        for count in [3, RECORDED_SAMPLE_SHARD_COUNT] {
+            std::thread::spawn(move || {
+                for _ in 0..count {
+                    record_allocation(std::ptr::null_mut(), 1024);
+                }
+            })
+            .join()
+            .unwrap();
+        }
+        let stats = mimalloc_stats();
+        assert_eq!(stats.buffered_samples, Some(RECORDED_SAMPLE_SHARD_COUNT));
+        assert_eq!(stats.flushed_samples, RECORDED_SAMPLE_SHARD_COUNT as u64);
+        assert_eq!(stats.dropped_samples, 3);
+        profiler.report().unwrap();
+        assert_eq!(
+            mimalloc_stats().reported_samples + stats.dropped_samples,
+            stats.recorded_samples
+        );
+        profiler.stop();
+        HOT_ALLOCATION_STATE
+            .allocator_seen
+            .store(previous_seen, Ordering::Relaxed);
+    }
+
+    #[test]
     fn tls_sample_buffer_counts_drop_when_thread_exit_flush_has_no_global_capacity() {
         let _guard = TEST_LOCK.lock().expect("lock test");
         let stack = StackKey::from_parts([42; MAX_CAPTURE_DEPTH], 1);
@@ -3568,10 +3650,13 @@ mod tests {
             sample.weighted_bytes = value as f64;
             assert!(ring.push(sample));
         }
+        let capacity = ring.samples.capacity();
+        assert!(!ring.push(test_sample(stack)));
+        let second = std::ptr::from_ref(&ring.samples[1]);
         let mut drained = Vec::new();
         assert_eq!(ring.drain_into(&mut drained, 1), 1);
-        assert_eq!(ring.head, 1);
-        assert_eq!(ring.samples[1].unwrap().weighted_bytes, 1.0);
+        assert_eq!(std::ptr::from_ref(&ring.samples[0]), second);
+        assert_eq!(ring.samples[0].weighted_bytes, 1.0);
         let mut sample = test_sample(stack);
         sample.weighted_bytes = TLS_SAMPLE_RING_CAPACITY as f64;
         assert!(ring.push(sample));
@@ -3588,6 +3673,7 @@ mod tests {
         );
         ring.clear();
         assert!(ring.is_empty());
+        assert_eq!(ring.samples.capacity(), capacity);
         assert!(ring.push(test_sample(stack)));
         assert_eq!(ring.drain_into(&mut Vec::new(), 0), 0);
         assert_eq!(ring.len(), 1);

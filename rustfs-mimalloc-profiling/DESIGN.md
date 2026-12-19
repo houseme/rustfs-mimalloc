@@ -95,12 +95,23 @@ Reports drain registered buffers directly, so allocation hooks no longer poll
 a flush-request generation or participate in a separate handoff protocol.
 Unavailable TLS during thread teardown is also counted as a dropped event.
 
-The fixed TLS queue is a FIFO ring with head/length indices. A partial drain
-moves only the records consumed and never compacts remaining stack records.
-Global overflow shards absorb full-ring handoffs and thread-exit data. Fair
+Each worker allocates its fixed-capacity FIFO on the heap at the first sample.
+The queue uses a separate allocation from the shared lock so construction
+does not put 64 captured stacks on the worker's stack. A partial drain moves
+only the records consumed. A full ring uses a single non-blocking handoff
+attempt during allocation. Thread exit may visit each global shard once,
+holding one shard lock at a time. Each handoff reserves at most the shard's
+available space. When both queues are full, event-only hits can skip stack
+capture and weighting. Live hits still have an independent admission budget. Fair
 report budgets prevent either source from starving. Generation checks,
 realloc rollback and reliable cross-thread free handling retain session and
 pointer lifecycle correctness under one recorder admission rule.
+
+Each live shard uses a 512-bit membership filter. An untracked free or
+reallocation can skip the shard lock after one negative atomic word read.
+Byte counters track colliding addresses under the shard lock. A saturated
+counter pins its bit until the session is cleared, allowing extra lookups
+while preserving removals. The locked map remains authoritative.
 
 Instruction addresses, source metadata and interval/live snapshot semantics
 remain unchanged. The pprof sample label `__delta__="false"` identifies interval

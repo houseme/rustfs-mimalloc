@@ -489,8 +489,32 @@ This crate exclusively targets mimalloc V3. Key improvements over V2:
 and either fits a machine word or is covered by the requested size. Larger
 layout requirements use the aligned APIs. Reallocation uses the original
 layout's alignment and the new size to choose its native entry point. Deallocation
-forwards the original size and alignment to `mi_free_size_aligned`. Tests cover
-small layouts, zeroing, over-alignment and preserved reallocation contents.
+forwards the original size and alignment to `mi_free_sized_aligned`.
+
+The standard `Allocator` API also permits a change in alignment. During
+growth and shrinkage, `MiMalloc`, `MiMallocExcess` and `&Heap` use ordinary
+reallocation only when both the current address and a possible replacement
+satisfy the new layout. The aligned path handles stricter requirements.
+
+### Resize benchmarks and cross-thread stress
+
+```sh
+cargo bench --locked -p rustfs-mimalloc --bench alloc -- 'allocator_resize/'
+cargo test --locked --release -p rustfs-mimalloc --test allocator_stress -- --ignored --nocapture
+cargo test --locked --release -p rustfs-mimalloc --features secure,debug,no_profile --test allocator_stress -- --ignored --nocapture
+```
+
+Each `allocator_resize` iteration grows and shrinks one live block. The cases
+cover 8- and 16-byte alignment, size-class changes and a 4096-byte alignment
+control. Compare identical cases on the same host with the same build flags.
+
+The default test suite runs a short mixed workload. The ignored stress test
+uses 1, 2, 4 and 8 producer/consumer pairs with bounded channels. It checks
+zeroing, alignment and prefix preservation across two remote resizes per
+block, including sizes around `MI_SMALL_SIZE_MAX`. Throughput includes
+worker startup, transfers and verification. The consumer p99 measures
+resizing, checking and releasing a batch of 64 blocks after receipt.
+RSS is sampled after each run and peak RSS covers the entire process.
 
 ### Platform TLS Models
 

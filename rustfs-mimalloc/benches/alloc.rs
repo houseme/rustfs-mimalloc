@@ -359,6 +359,54 @@ fn bench_realloc(c: &mut Criterion) {
         }
     }
     group.finish();
+
+    #[cfg(allocator_api_stable)]
+    bench_allocator_resize(c);
+}
+
+// Keep a live block across iterations. Separate a size-class hit from a
+// grow/shrink pair that usually has to copy, and include aligned controls.
+#[cfg(allocator_api_stable)]
+fn bench_allocator_resize(c: &mut Criterion) {
+    use rustfs_mimalloc::{MiMallocExcess, heap::Heap};
+    use std::alloc::Allocator;
+    use std::hint::black_box;
+
+    fn measure(
+        group: &mut criterion::BenchmarkGroup<'_, criterion::measurement::WallTime>,
+        name: &str,
+        allocator: impl Allocator,
+    ) {
+        for (size, grown, align) in [(73, 79, 8), (73, 79, 16), (64, 1024, 16), (73, 512, 4096)] {
+            let small = Layout::from_size_align(size, align).unwrap();
+            let large = Layout::from_size_align(grown, align).unwrap();
+            let id = BenchmarkId::new(name, format!("{size}-{grown}-align{align}"));
+            group.bench_function(id, |b| {
+                let mut block = allocator.allocate(small).unwrap();
+                // SAFETY: Every successful resize transfers ownership to the
+                // next call. Both layouts fit even when excess is returned.
+                unsafe {
+                    block.cast::<u8>().as_ptr().write(0x5a);
+                    b.iter(|| {
+                        let next = allocator.grow(block.cast(), small, large).unwrap();
+                        block = allocator
+                            .shrink(black_box(next).cast(), large, small)
+                            .unwrap();
+                        black_box(block);
+                    });
+                    assert_eq!(block.cast::<u8>().as_ptr().read(), 0x5a);
+                    allocator.deallocate(block.cast(), small);
+                }
+            });
+        }
+    }
+
+    let mut group = c.benchmark_group("allocator_resize");
+    let heap = Heap::new().unwrap();
+    measure(&mut group, "global", GLOBAL);
+    measure(&mut group, "excess", MiMallocExcess);
+    measure(&mut group, "heap", &heap);
+    group.finish();
 }
 
 // Each worker allocates and frees its own blocks. The timed round includes two

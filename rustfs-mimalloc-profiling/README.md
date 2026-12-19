@@ -159,6 +159,7 @@ cargo test -p rustfs-mimalloc-profiling -- --test-threads=1
 cargo test -p rustfs-mimalloc-profiling --features rustfs-allocator --test compatibility
 cargo xtask test-providers --local-dependencies
 cargo test -p rustfs-mimalloc-profiling --test profiling -- --ignored
+cargo test --locked --release -p rustfs-mimalloc-profiling --test pressure -- --include-ignored --nocapture
 cargo test -p rustfs-mimalloc-profiling --release --test mimalloc_release
 CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_PROFILE_RELEASE_STRIP=none \
   MIMALLOC_TEST_EXPECT_SOURCE=1 \
@@ -171,6 +172,13 @@ MIMALLOC_BENCH_DURATION_MS=1000 MIMALLOC_BENCH_ENFORCE_QUALITY=0 \
 The sampler is process-global. Run profiling test cases serially so test-harness
 allocations cannot contaminate another case's exact counters; the concurrency
 contracts create their own worker threads. Provider/archive drivers enforce this.
+
+The pressure test uses explicit allocator calls to count every hit independently
+of test-harness allocations. It starts fresh event-only and live sessions with
+31 global slots, drains at most seven records per report, and checks that all
+worker hits have been reported or counted as dropped after thread exit.
+This deliberately saturates the queues. Use the periodic-report benchmarks
+below for steady-state overhead.
 
 Provider and archive verification use the Rust xtask tool. The
 provider driver generates separate Cargo workspaces from root dependency

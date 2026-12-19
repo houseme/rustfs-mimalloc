@@ -1,6 +1,6 @@
 //! Stats, options, version, and process information APIs.
 
-use crate::{MI_WORD_ALIGN, MiMalloc, MiString};
+use crate::{MiMalloc, MiString, ordinary_realloc_covers};
 use core::ffi::{CStr, c_void};
 use core::ptr::NonNull;
 
@@ -114,7 +114,8 @@ impl MiMalloc {
 
     /// Resize a block with the requested alignment and return its new usable capacity.
     /// The block must belong to the current default heap. Failure leaves it valid.
-    /// Word-aligned blocks can obtain capacity directly from native reallocation.
+    /// When ordinary reallocation satisfies the alignment, it also returns
+    /// the usable capacity without a separate size lookup.
     ///
     /// # Safety
     /// Pass null or a live, exclusively owned mimalloc block and a nonzero
@@ -128,12 +129,8 @@ impl MiMalloc {
     ) -> Option<(NonNull<u8>, usize)> {
         let mut usable = 0;
         let ptr = unsafe {
-            // Match the native aligned realloc shortcut, then request its
-            // usable-size output directly. Offset allocations can be misaligned.
-            if alignment <= MI_WORD_ALIGN
-                && alignment.is_power_of_two()
-                && ptr.addr().is_multiple_of(alignment)
-            {
+            // Offset allocations can be misaligned even at word granularity.
+            if ordinary_realloc_covers(ptr, alignment, new_size) {
                 rustfs_mimalloc_sys::mi_urealloc(
                     ptr.cast(),
                     new_size,
@@ -777,27 +774,34 @@ mod tests {
     }
 
     #[test]
-    fn usable_capacity_realloc_preserves_word_alignment_for_offset_blocks() {
-        unsafe {
-            let alignment = MI_WORD_ALIGN;
-            let (aligned, _) =
-                MiMalloc::realloc_aligned_with_usable_size(core::ptr::null_mut(), 513, alignment)
-                    .unwrap();
-            let offset =
-                rustfs_mimalloc_sys::mi_malloc_aligned_at(513, alignment * 2, 1).cast::<u8>();
-            assert!(!offset.is_null());
-            assert_ne!(offset.addr() % alignment, 0);
-            for ptr in [aligned.as_ptr(), offset] {
-                ptr.write_bytes(0x5a, 513);
-                let size = MiMalloc::usable_size(ptr);
-                let (resized, usable) =
-                    MiMalloc::realloc_aligned_with_usable_size(ptr, size, alignment).unwrap();
-                let resized = resized.as_ptr();
-                assert_eq!(resized.addr() % alignment, 0);
-                assert!(usable >= size);
-                assert_eq!(usable, MiMalloc::usable_size(resized));
-                assert!((0..513).all(|index| resized.add(index).read() == 0x5a));
-                rustfs_mimalloc_sys::mi_free(resized.cast());
+    fn usable_capacity_realloc_repairs_offset_blocks() {
+        for (alignment, displacement) in [(crate::MI_WORD_ALIGN, 1), (16, 8)] {
+            // SAFETY: Force a misaligned old address, including a word-aligned
+            // input for the 16-byte case. Free only the successful replacement.
+            unsafe {
+                let (aligned, _) = MiMalloc::realloc_aligned_with_usable_size(
+                    core::ptr::null_mut(),
+                    513,
+                    alignment,
+                )
+                .unwrap();
+                let offset =
+                    rustfs_mimalloc_sys::mi_malloc_aligned_at(513, alignment * 2, displacement)
+                        .cast::<u8>();
+                assert!(!offset.is_null());
+                assert_ne!(offset.addr() % alignment, 0);
+                for ptr in [aligned.as_ptr(), offset] {
+                    ptr.write_bytes(0x5a, 513);
+                    let size = MiMalloc::usable_size(ptr);
+                    let (resized, usable) =
+                        MiMalloc::realloc_aligned_with_usable_size(ptr, size, alignment).unwrap();
+                    let resized = resized.as_ptr();
+                    assert_eq!(resized.addr() % alignment, 0);
+                    assert!(usable >= size);
+                    assert_eq!(usable, MiMalloc::usable_size(resized));
+                    assert!((0..513).all(|index| resized.add(index).read() == 0x5a));
+                    rustfs_mimalloc_sys::mi_free(resized.cast());
+                }
             }
         }
     }

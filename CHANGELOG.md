@@ -10,10 +10,25 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ## [0.8.2]
 
+### Fixed
+
+- On worker exit, use available capacity across recorder shards before
+  discarding pending samples. Count only the remaining overflow as dropped.
+
 ### Changed
 
 - Use the existing input borrow to keep frames alive during pprof encoding,
   avoiding one atomic reference-count increment and decrement per unique frame.
+- Dispatch standard allocator resizes to ordinary mimalloc entry points
+  when the original address and any replacement satisfy the new alignment.
+- Keep worker sample storage off the stack, skip unnecessary stack captures
+  under queue saturation and widen the live-pointer filter to 512 bits per shard.
+
+### Added
+
+- Add grow/shrink benchmarks for all three allocator modes, mixed remote
+  resize and free stress tests, and profiling pressure checks that reconcile
+  reported and dropped events with the generated workload.
 
 ## [0.8.1] - 2026-12-08
 

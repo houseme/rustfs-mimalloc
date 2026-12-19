@@ -16,6 +16,9 @@ use super::{
 use crate::{Error, Result};
 
 const SHARD_COUNT: usize = 64;
+// One 64-byte filter per shard. A negative lookup reads just one word.
+const FILTER_WORDS: usize = 8;
+const FILTER_BITS: usize = FILTER_WORDS * u64::BITS as usize;
 static ENABLED: AtomicBool = AtomicBool::new(false);
 static DROPPED: AtomicU64 = AtomicU64::new(0);
 static METADATA_PAYLOAD_BYTES: AtomicUsize = AtomicUsize::new(0);
@@ -24,17 +27,17 @@ static SHARDS: OnceLock<[LiveShard; SHARD_COUNT]> = OnceLock::new();
 // Keep frequently written occupancy counters on separate cache lines.
 #[repr(align(64))]
 struct LiveShard {
+    membership: [AtomicU64; FILTER_WORDS],
     entries: Mutex<LiveMap>,
     count: AtomicUsize,
-    membership: AtomicU64,
 }
 
 struct LiveMap {
     samples: HashMap<usize, LiveEntry>,
     capacity: usize,
-    // Exact bit reference counts let the atomic filter reject most untracked
-    // frees without a mutex lookup, while never dropping a tracked removal.
-    membership_counts: [usize; 64],
+    // Saturation pins a bit until the session is cleared. Extra lookups are
+    // safe, whereas clearing a bit too early could lose a tracked removal.
+    membership_counts: [u8; FILTER_BITS],
 }
 
 #[derive(Copy, Clone)]
@@ -64,17 +67,7 @@ pub(super) fn prepare(enabled: bool, capacity: usize) -> Result<()> {
     if !enabled {
         return Ok(());
     }
-    let shards = SHARDS.get_or_init(|| {
-        std::array::from_fn(|_| LiveShard {
-            entries: Mutex::new(LiveMap {
-                samples: HashMap::new(),
-                capacity: 0,
-                membership_counts: [0; 64],
-            }),
-            count: AtomicUsize::new(0),
-            membership: AtomicU64::new(0),
-        })
-    });
+    let shards = SHARDS.get_or_init(|| std::array::from_fn(|_| LiveShard::new()));
     let mut payload_bytes = 0_usize;
     for (index, shard) in shards.iter().enumerate() {
         let shard_capacity = capacity / SHARD_COUNT + usize::from(index < capacity % SHARD_COUNT);
@@ -91,9 +84,6 @@ pub(super) fn prepare(enabled: bool, capacity: usize) -> Result<()> {
                 .saturating_mul(std::mem::size_of::<(usize, LiveEntry)>()),
         );
         entries.capacity = shard_capacity;
-        entries.membership_counts.fill(0);
-        shard.count.store(0, Ordering::Release);
-        shard.membership.store(0, Ordering::Release);
     }
     METADATA_PAYLOAD_BYTES.store(payload_bytes, Ordering::Relaxed);
     ENABLED.store(true, Ordering::Release);
@@ -109,15 +99,38 @@ pub(super) fn clear() {
             entries.capacity = 0;
             entries.membership_counts.fill(0);
             shard.count.store(0, Ordering::Release);
-            shard.membership.store(0, Ordering::Release);
+            for word in &shard.membership {
+                word.store(0, Ordering::Release);
+            }
         }
     }
     METADATA_PAYLOAD_BYTES.store(0, Ordering::Relaxed);
 }
 
-fn shard_and_bit(pointer: usize) -> (usize, usize) {
+pub(super) fn shard_and_bit(pointer: usize) -> (usize, usize) {
     let hash = splitmix64(pointer as u64);
-    (hash as usize % SHARD_COUNT, (hash >> 6) as usize % 64)
+    (
+        hash as usize % SHARD_COUNT,
+        (hash / SHARD_COUNT as u64) as usize % FILTER_BITS,
+    )
+}
+
+impl LiveShard {
+    fn new() -> Self {
+        Self {
+            entries: Mutex::new(LiveMap {
+                samples: HashMap::new(),
+                capacity: 0,
+                membership_counts: [0; FILTER_BITS],
+            }),
+            count: AtomicUsize::new(0),
+            membership: [const { AtomicU64::new(0) }; FILTER_WORDS],
+        }
+    }
+
+    fn maybe_contains(&self, bit: usize) -> bool {
+        self.membership[bit / 64].load(Ordering::Acquire) & (1_u64 << (bit % 64)) != 0
+    }
 }
 
 impl LiveMap {
@@ -140,22 +153,25 @@ impl LiveMap {
             sample,
             reallocating: false,
         });
-        if self.membership_counts[bit] == 0 {
-            shard.membership.fetch_or(1_u64 << bit, Ordering::Release);
+        let count = &mut self.membership_counts[bit];
+        if *count == 0 {
+            shard.membership[bit / 64].fetch_or(1_u64 << (bit % 64), Ordering::Release);
         }
-        self.membership_counts[bit] += 1;
-        shard.count.fetch_add(1, Ordering::Relaxed);
+        *count = count.saturating_add(1);
+        // Writers are serialized by entries. Readers only need a sizing hint.
+        shard.count.store(self.samples.len(), Ordering::Relaxed);
         true
     }
 
     fn remove_membership(&mut self, shard: &LiveShard, bit: usize) {
-        self.membership_counts[bit] -= 1;
-        if self.membership_counts[bit] == 0 {
-            shard
-                .membership
-                .fetch_and(!(1_u64 << bit), Ordering::Release);
+        let count = &mut self.membership_counts[bit];
+        if *count != u8::MAX {
+            *count -= 1;
+            if *count == 0 {
+                shard.membership[bit / 64].fetch_and(!(1_u64 << (bit % 64)), Ordering::Release);
+            }
         }
-        shard.count.fetch_sub(1, Ordering::Relaxed);
+        shard.count.store(self.samples.len(), Ordering::Relaxed);
     }
 }
 
@@ -197,7 +213,7 @@ pub(super) fn remove(pointer: usize) {
     };
     let (index, bit) = shard_and_bit(pointer);
     let shard = &shards[index];
-    if shard.membership.load(Ordering::Acquire) & (1_u64 << bit) == 0 {
+    if !shard.maybe_contains(bit) {
         return;
     }
     // Dropping a removal on contention would fabricate a live allocation.
@@ -226,7 +242,7 @@ pub(super) fn begin_reallocation(pointer: usize) -> Option<PendingReallocation> 
     let shards = SHARDS.get()?;
     let (index, bit) = shard_and_bit(pointer);
     let shard = &shards[index];
-    if shard.membership.load(Ordering::Acquire) & (1_u64 << bit) == 0 {
+    if !shard.maybe_contains(bit) {
         return None;
     }
     let mut entries = shard.entries.lock().unwrap_or_else(|err| err.into_inner());
@@ -392,6 +408,87 @@ mod tests {
     use super::*;
 
     #[test]
+    fn saturated_filter_bit_never_hides_a_remaining_pointer() {
+        let shard = LiveShard::new();
+        let mut entries = shard.entries.lock().unwrap();
+        let total = usize::from(u8::MAX) + 2;
+        entries.capacity = total;
+        entries.samples.reserve(total);
+        let sample = LiveAllocationSample {
+            stack: StackKey::from_parts([0; super::super::MAX_CAPTURE_DEPTH], 0),
+            weighted_objects: 1.0,
+            weighted_bytes: 128.0,
+        };
+        let bit = FILTER_BITS - 1;
+        for pointer in 1..=total {
+            assert!(entries.try_insert(&shard, bit, pointer, sample));
+        }
+        for pointer in 1..=total {
+            assert!(shard.maybe_contains(bit));
+            assert!(entries.samples.remove(&pointer).is_some());
+            entries.remove_membership(&shard, bit);
+            assert_eq!(shard.count.load(Ordering::Relaxed), total - pointer);
+        }
+        // A saturated bit must not affect the neighboring word.
+        assert!(!shard.maybe_contains(bit - 64));
+        assert!(entries.try_insert(&shard, bit - 64, 1, sample));
+        assert!(shard.maybe_contains(bit - 64));
+        entries.samples.remove(&1);
+        entries.remove_membership(&shard, bit - 64);
+        assert!(!shard.maybe_contains(bit - 64));
+    }
+
+    #[test]
+    fn dense_filter_rejects_untracked_frees_without_false_negatives() {
+        let shards = (0..SHARD_COUNT)
+            .map(|_| LiveShard::new())
+            .collect::<Vec<_>>();
+        let sample = LiveAllocationSample {
+            stack: StackKey::from_parts([0; super::super::MAX_CAPTURE_DEPTH], 0),
+            weighted_objects: 1.0,
+            weighted_bytes: 64.0,
+        };
+        for shard in &shards {
+            let mut entries = shard.entries.lock().unwrap();
+            entries.capacity = 256;
+            entries.samples.reserve(256);
+        }
+        // Half the default live budget at a deterministic 64-byte stride.
+        let retained = 8192;
+        let mut single_word = [0u64; SHARD_COUNT];
+        for pointer in 1..=retained {
+            let (index, bit) = shard_and_bit(pointer * 64);
+            single_word[index] |= 1 << (bit % 64);
+            let shard = &shards[index];
+            assert!(
+                shard
+                    .entries
+                    .lock()
+                    .unwrap()
+                    .try_insert(shard, bit, pointer * 64, sample)
+            );
+        }
+        let maybe_tracked = |pointer: usize| {
+            let (index, bit) = shard_and_bit(pointer * 64);
+            shards[index].maybe_contains(bit)
+        };
+        assert!((1..=retained).all(maybe_tracked));
+        let probes = retained + 1..=retained * 2;
+        let control = probes
+            .clone()
+            .filter(|&p| {
+                let (index, bit) = shard_and_bit(p * 64);
+                single_word[index] & (1 << (bit % 64)) != 0
+            })
+            .count();
+        let lookups = probes.filter(|&p| maybe_tracked(p)).count();
+        eprintln!(
+            "untracked={retained} single_word_positives={control} filter_positives={lookups}"
+        );
+        assert!(lookups < control / 2);
+    }
+
+    #[test]
     fn snapshot_reserves_for_admissions_after_its_initial_estimate() {
         let sample = LiveAllocationSample {
             stack: StackKey::from_parts([42; super::super::MAX_CAPTURE_DEPTH], 1),
@@ -412,10 +509,10 @@ mod tests {
                     })
                     .collect(),
                 capacity: 8,
-                membership_counts: [0; 64],
+                membership_counts: [0; FILTER_BITS],
             }),
             count: AtomicUsize::new(8),
-            membership: AtomicU64::new(0),
+            membership: [const { AtomicU64::new(0) }; FILTER_WORDS],
         };
         let mut samples = Vec::with_capacity(1);
         samples.push(sample);

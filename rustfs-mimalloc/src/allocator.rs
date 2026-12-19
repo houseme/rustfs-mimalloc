@@ -3,7 +3,7 @@ use core::{
     ptr::NonNull,
 };
 
-use crate::{MiMalloc, heap::Heap, ordinary_alloc_covers};
+use crate::{MiMalloc, heap::Heap, ordinary_alloc_covers, ordinary_realloc_covers};
 use rustfs_mimalloc_sys as sys;
 
 /// A mimalloc allocator that exposes the full usable size of each allocation.
@@ -94,8 +94,15 @@ macro_rules! resize_methods {
 
 #[inline]
 unsafe fn resize_global(_: &MiMalloc, ptr: *mut u8, layout: Layout) -> Block {
-    // Allocator permits changing alignment when growing or shrinking.
-    let resized = unsafe { sys::mi_realloc_aligned(ptr.cast(), layout.size(), layout.align()) };
+    // SAFETY: resize passes a live allocation and a nonzero size. Both
+    // in-place and moving reallocations must satisfy the new alignment.
+    let resized = unsafe {
+        if ordinary_realloc_covers(ptr, layout.align(), layout.size()) {
+            sys::mi_realloc(ptr.cast(), layout.size())
+        } else {
+            sys::mi_realloc_aligned(ptr.cast(), layout.size(), layout.align())
+        }
+    };
     block(resized.cast(), layout.size())
 }
 
@@ -185,10 +192,15 @@ unsafe impl Allocator for MiMallocExcess {
 
 #[inline]
 unsafe fn resize_heap(heap: &&Heap, ptr: *mut u8, layout: Layout) -> Block {
+    // SAFETY: The borrowed heap owns the live block throughout the resize.
     let resized = unsafe {
-        sys::mi_heap_realloc_aligned(heap.as_ptr(), ptr.cast(), layout.size(), layout.align())
+        if ordinary_realloc_covers(ptr, layout.align(), layout.size()) {
+            heap.realloc(ptr, layout.size())
+        } else {
+            heap.realloc_aligned(ptr, layout.size(), layout.align())
+        }
     };
-    block(resized.cast(), layout.size())
+    block(resized, layout.size())
 }
 
 // SAFETY: The heap borrow prevents handle destruction while the allocator is
@@ -274,6 +286,73 @@ mod tests {
         exercise_resize(MiMallocExcess);
         let heap = Heap::new().unwrap();
         exercise_resize(&heap);
+    }
+
+    #[test]
+    fn resize_handles_stronger_alignment_and_small_tails() {
+        fn exercise(allocator: impl Allocator) {
+            let start = Layout::from_size_align(7, 1).unwrap();
+            let mut block = allocator.allocate(start).unwrap();
+            let mut old = start;
+            for (size, align) in [(73, 16), (79, 16), (512, 8), (96, 16), (7, 16), (5, 4096)] {
+                let new = Layout::from_size_align(size, align).unwrap();
+                // SAFETY: Fill even the excess bytes, then only inspect the
+                // preserved prefix and the tail initialized by grow_zeroed.
+                unsafe {
+                    block.cast::<u8>().as_ptr().write_bytes(0xa5, block.len());
+                    block = if size > old.size() {
+                        allocator.grow_zeroed(block.cast(), old, new).unwrap()
+                    } else {
+                        allocator.shrink(block.cast(), old, new).unwrap()
+                    };
+                    assert!(block.len() >= size);
+                    assert_eq!(block.cast::<u8>().as_ptr().addr() % align, 0);
+                    let prefix = size.min(old.size());
+                    let bytes = core::slice::from_raw_parts(block.cast::<u8>().as_ptr(), size);
+                    assert!(bytes[..prefix].iter().all(|&byte| byte == 0xa5));
+                    assert!(bytes[prefix..].iter().all(|&byte| byte == 0));
+                }
+                old = new;
+            }
+            // SAFETY: The last successful resize returned this live block.
+            unsafe { allocator.deallocate(block.cast(), old) };
+        }
+        exercise(MiMalloc);
+        exercise(MiMallocExcess);
+        exercise(&Heap::new().unwrap());
+    }
+
+    #[test]
+    fn collections_resize_after_the_allocating_thread_exits() {
+        fn exercise(allocator: impl Allocator + Copy + Send) {
+            let mut buffers = std::thread::scope(|scope| {
+                scope
+                    .spawn(move || {
+                        (1..=128u128)
+                            .map(|tag| {
+                                let mut buffer = Vec::new_in(allocator);
+                                buffer.resize(tag as usize, tag);
+                                buffer
+                            })
+                            .collect::<Vec<_>>()
+                    })
+                    .join()
+                    .unwrap()
+            });
+            for (index, buffer) in buffers.iter_mut().enumerate() {
+                let original = buffer.len();
+                let tag = (index + 1) as u128;
+                buffer.resize(buffer.capacity() + 257, 0);
+                assert!(buffer[..original].iter().all(|&item| item == tag));
+                assert!(buffer[original..].iter().all(|&item| item == 0));
+                buffer.truncate(original);
+                buffer.shrink_to_fit();
+                assert!(buffer.iter().all(|&item| item == tag));
+            }
+        }
+        exercise(MiMalloc);
+        exercise(MiMallocExcess);
+        exercise(&Heap::new().unwrap());
     }
 
     #[test]
