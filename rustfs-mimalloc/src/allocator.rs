@@ -110,12 +110,43 @@ unsafe fn resize_global(_: &MiMalloc, ptr: *mut u8, old: Layout, layout: Layout)
     // in-place and moving reallocations must satisfy the new alignment.
     let resized = unsafe {
         if ordinary_resize_covers(old, layout) {
-            sys::mi_realloc(ptr.cast(), layout.size())
+            sys::mi_realloc(ptr.cast(), layout.size()).cast()
         } else {
-            sys::mi_realloc_aligned(ptr.cast(), layout.size(), layout.align())
+            resize_aligned(ptr, old, layout)
         }
     };
-    block(resized.cast(), layout.size())
+    block(resized, layout.size())
+}
+
+/// Keep the extra native checks out of ordinary growth and shrinkage.
+///
+/// # Safety
+/// The caller owns a live MiMalloc block matching `old`. Both layouts are nonempty.
+unsafe fn resize_aligned(ptr: *mut u8, old: Layout, layout: Layout) -> *mut u8 {
+    // Small over-aligned blocks can have significant alignment slack.
+    // Bound retention to requests within MI_PAGE_MAX_START_BLOCK_ALIGN2.
+    let align = layout.align();
+    if align <= 4096 && old.align() == align && old.size() < align && layout.size() <= align {
+        // SAFETY: The block is live, exclusively owned and already aligned.
+        // mi_expand checks bounds and sampling but does not check heap identity.
+        // Use the actual extent, which varies with the block's cache offset.
+        unsafe {
+            let usable = sys::mi_usable_size(ptr.cast());
+            if usable > old.size()
+                && usable >= layout.size()
+                && let Some(context) = NonNull::new(sys::mi_theap_get_default())
+                && let Some(heap) = NonNull::new(sys::mi_theap_get_heap(context.as_ptr()))
+                && sys::mi_heap_of(ptr.cast()) == heap.as_ptr()
+            {
+                let expanded = MiMalloc::expand(ptr, layout.size());
+                if !expanded.is_null() {
+                    return expanded;
+                }
+            }
+        }
+    }
+    // SAFETY: A failed expansion leaves the original allocation live.
+    unsafe { sys::mi_realloc_aligned(ptr.cast(), layout.size(), align).cast() }
 }
 
 // SAFETY: The native allocator keeps live allocations valid across allocator
@@ -316,6 +347,106 @@ mod tests {
         exercise_resize(MiMallocExcess);
         let heap = Heap::new().unwrap();
         exercise_resize(&heap);
+    }
+
+    #[test]
+    fn aligned_resize_reuses_eligible_blocks_and_clears_regrown_bytes() {
+        for (align, size, grown_size) in [
+            (64, 17, 32),
+            (256, 17, 128),
+            (4096, 73, 512),
+            (8192, 73, 512),
+        ] {
+            let small = Layout::from_size_align(size, align).unwrap();
+            let large = Layout::from_size_align(grown_size, align).unwrap();
+            let start = MiMalloc.allocate(small).unwrap();
+            // SAFETY: Each operation transfers exclusive ownership to the
+            // returned block. The same-size probe does not change the layout.
+            unsafe {
+                let ptr = start.cast::<u8>().as_ptr();
+                ptr.write_bytes(0x57, small.size());
+                let reusable = align <= 4096
+                    && MiMalloc::usable_size(ptr) > large.size()
+                    && MiMalloc::expand(ptr, small.size()) == ptr;
+                let grown = MiMalloc.grow(start.cast(), small, large).unwrap();
+                assert_eq!(grown.len(), large.size());
+                let grown_ptr = grown.cast::<u8>().as_ptr();
+                assert_eq!(grown_ptr.addr() % align, 0);
+                if reusable {
+                    assert_eq!(grown_ptr, ptr);
+                }
+                assert!(
+                    core::slice::from_raw_parts(grown_ptr, size)
+                        .iter()
+                        .all(|&b| b == 0x57)
+                );
+                grown_ptr.write_bytes(0xab, large.size());
+                let shrunk = MiMalloc.shrink(grown.cast(), large, small).unwrap();
+                assert_eq!(shrunk.len(), small.size());
+                if reusable {
+                    assert_eq!(shrunk.cast::<u8>().as_ptr(), ptr);
+                }
+                let zeroed = MiMalloc.grow_zeroed(shrunk.cast(), small, large).unwrap();
+                assert!(zeroed.as_ref()[..size].iter().all(|&b| b == 0xab));
+                assert!(zeroed.as_ref()[size..].iter().all(|&b| b == 0));
+                MiMalloc.deallocate(zeroed.cast(), large);
+            }
+        }
+    }
+
+    #[test]
+    fn page_aligned_blocks_survive_owner_exit_and_resize_past_capacity() {
+        let old = Layout::from_size_align(73, 4096).unwrap();
+        let within = Layout::from_size_align(512, 4096).unwrap();
+        let beyond = Layout::from_size_align(16385, 4096).unwrap();
+        // Keep multiple blocks live so the test sees different page offsets.
+        let blocks = std::thread::spawn(move || {
+            (0..64u8)
+                .map(|tag| {
+                    let block = MiMalloc.allocate(old).unwrap().cast::<u8>().as_ptr();
+                    // SAFETY: Initialize the whole request before transferring ownership.
+                    unsafe { block.write_bytes(tag, old.size()) };
+                    (block.expose_provenance(), tag)
+                })
+                .collect::<Vec<_>>()
+        })
+        .join()
+        .unwrap();
+        for (address, tag) in blocks {
+            let ptr = NonNull::new(core::ptr::with_exposed_provenance_mut(address)).unwrap();
+            // SAFETY: The worker has exited. Each live block has one owner,
+            // and each successful resize replaces its pointer and layout.
+            unsafe {
+                let block = MiMalloc.grow_zeroed(ptr, old, within).unwrap();
+                assert_eq!(block.cast::<u8>().as_ptr().addr() % 4096, 0);
+                let block = MiMalloc.grow_zeroed(block.cast(), within, beyond).unwrap();
+                assert_eq!(block.cast::<u8>().as_ptr().addr() % 4096, 0);
+                assert!(block.as_ref()[..old.size()].iter().all(|&b| b == tag));
+                assert!(block.as_ref()[old.size()..].iter().all(|&b| b == 0));
+                MiMalloc.deallocate(block.cast(), beyond);
+            }
+        }
+    }
+
+    #[test]
+    fn page_aligned_resize_rejects_a_different_default_heap() {
+        let other = Heap::new().unwrap();
+        let old = Layout::from_size_align(73, 4096).unwrap();
+        let new = Layout::from_size_align(512, 4096).unwrap();
+        let block = MiMalloc.allocate(old).unwrap();
+        // SAFETY: Both heaps stay live. Restore the thread's original context
+        // before asserting anything or releasing the original allocation.
+        unsafe {
+            let ptr = block.cast::<u8>();
+            ptr.as_ptr().write_bytes(0x5a, old.size());
+            let context = sys::mi_heap_theap(other.as_ptr());
+            let previous = sys::mi_theap_set_default(context);
+            let result = MiMalloc.grow(ptr, old, new);
+            sys::mi_theap_set_default(previous);
+            assert!(result.is_err());
+            assert_eq!(block.as_ref(), &[0x5a; 73]);
+            MiMalloc.deallocate(ptr, old);
+        }
     }
 
     #[test]

@@ -499,6 +499,12 @@ guarantee for the new size must suffice to take this path. The raw
 `realloc_aligned_with_usable_size` API also accepts offset blocks and checks
 the actual address before attempting ordinary reallocation.
 
+For small requests with unchanged alignment up to 4096 bytes, the
+`MiMalloc` allocator can reuse spare capacity left by alignment. It checks
+the native usable size and current heap before asking mimalloc to resize in place.
+If the native allocator declines, normal aligned reallocation still applies.
+Callers must always use the returned pointer after a successful resize.
+
 ### Resize benchmarks and cross-thread stress
 
 ```sh

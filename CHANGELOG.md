@@ -21,6 +21,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
+- Allow `MiMalloc` to reuse spare capacity in small over-aligned blocks on
+  resize, retaining native heap and profiling checks.
 - Reuse one sample buffer when encoding pprof reports and move interned
   line lists into the output. Share resolved frames with non-atomic reference
   counts within a single report.
