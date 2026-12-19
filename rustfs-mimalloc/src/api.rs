@@ -542,7 +542,8 @@ impl MiMalloc {
         })
     }
 
-    /// Reset accumulated mimalloc allocation statistics.
+    /// Merge this thread's main-heap counters into the subprocess.
+    /// Despite its historical name this does not erase global totals.
     #[inline]
     pub fn stats_reset() {
         unsafe { rustfs_mimalloc_sys::mi_stats_reset() }

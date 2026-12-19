@@ -135,7 +135,7 @@ pub fn options(header: &str, bindings: &str) -> Result<BTreeMap<String, i64>> {
     Ok(rust)
 }
 
-pub fn inventory(header: &str, bindings: &str) -> Result<serde_json::Value> {
+fn rust_symbols(bindings: &str) -> Result<BTreeSet<String>> {
     let mut bound = BTreeSet::new();
     for item in syn::parse_file(bindings)?.items {
         match item {
@@ -147,7 +147,21 @@ pub fn inventory(header: &str, bindings: &str) -> Result<serde_json::Value> {
                     if let syn::ForeignItem::Fn(item) = item
                         && matches!(item.vis, Visibility::Public(_))
                     {
-                        bound.insert(item.sig.ident.to_string());
+                        // The official Rust bindings give sized C functions
+                        // shorter Rust names. Compare the actual link targets.
+                        let mut symbol = item.sig.ident.to_string();
+                        for attr in item.attrs {
+                            if attr.path().is_ident("link_name") {
+                                let Expr::Lit(lit) = &attr.meta.require_name_value()?.value else {
+                                    bail!("unsupported link_name for {symbol}");
+                                };
+                                let Lit::Str(value) = &lit.lit else {
+                                    bail!("expected a string link_name for {symbol}");
+                                };
+                                symbol = value.value();
+                            }
+                        }
+                        bound.insert(symbol);
                     }
                 }
             }
@@ -155,6 +169,11 @@ pub fn inventory(header: &str, bindings: &str) -> Result<serde_json::Value> {
         }
     }
     bound.retain(|name| name.starts_with("mi_"));
+    Ok(bound)
+}
+
+pub fn inventory(header: &str, bindings: &str) -> Result<serde_json::Value> {
+    let bound = rust_symbols(bindings)?;
     // Legacy realloc declarations parenthesize the name to suppress macro expansion.
     let names = Regex::new(r"\b(mi_\w+)\s*\)?\s*\(")?;
     let header_names: BTreeSet<_> = names
@@ -190,8 +209,17 @@ pub fn inventory(header: &str, bindings: &str) -> Result<serde_json::Value> {
         added.is_empty() && stale.is_empty(),
         "public API scope changed: unreviewed exports {added:?}; stale exclusions {stale:?}. Review bindings and xtask/unbound-exports.txt"
     );
+    let sys = util::root().join("rustfs-mimalloc-sys/c_src/mimalloc/contrib/rust/sys/src");
+    let mut official = rust_symbols(&util::read_text(&sys.join("lib.rs"))?)?;
+    official.extend(rust_symbols(&util::read_text(&sys.join("profile.rs"))?)?);
+    let missing: Vec<_> = official.difference(&bound).collect();
+    ensure!(
+        missing.is_empty(),
+        "missing official Rust sys symbols: {missing:?}"
+    );
     Ok(json!({
         "source_version": version,
+        "official_rust_symbols": official,
         "bound_functions": bound,
         "unbound_exports": unbound,
         "option_ids": options(header, bindings)?,
@@ -207,8 +235,9 @@ pub fn run(args: &mut Args) -> Result<()> {
         util::write_json(&path, &report)?;
     }
     println!(
-        "Public header parity passed: {} Rust functions, {} option IDs; {} C exports remain outside the binding scope",
+        "Public header parity passed: {} Rust functions including {} official Rust symbols, {} option IDs; {} C exports remain outside the binding scope",
         report["bound_functions"].as_array().unwrap().len(),
+        report["official_rust_symbols"].as_array().unwrap().len(),
         report["option_ids"].as_object().unwrap().len(),
         report["unbound_exports"].as_array().unwrap().len()
     );
@@ -269,11 +298,23 @@ mod tests {
     #[test]
     fn newly_bound_function_requires_removing_its_exclusion() -> Result<()> {
         let source = format!(
-            "{}\nunsafe extern \"C\" {{ pub fn mi__expand(p: *mut c_void, size: size_t) -> *mut c_void; }}",
+            "{}\nunsafe extern \"C\" {{ pub fn mi_check_owned(p: *const c_void) -> bool; }}",
             bindings()?
         );
         let error = inventory(&headers()?, &source).unwrap_err().to_string();
-        assert!(error.contains("stale exclusions [\"mi__expand\"]"));
+        assert!(error.contains("stale exclusions [\"mi_check_owned\"]"));
+        Ok(())
+    }
+
+    #[test]
+    fn link_names_identify_the_sized_native_entry_point() -> Result<()> {
+        let names = rust_symbols(
+            r#"unsafe extern "C" {
+            #[link_name = "mi_rezalloc_sized"]
+            pub fn mi_rezalloc(p: *mut c_void, old: usize, new: usize) -> *mut c_void;
+        }"#,
+        )?;
+        assert_eq!(names, BTreeSet::from(["mi_rezalloc_sized".to_owned()]));
         Ok(())
     }
 

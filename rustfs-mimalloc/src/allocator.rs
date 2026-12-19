@@ -272,14 +272,7 @@ unsafe impl Allocator for &Heap {
         if layout.size() == 0 {
             return Ok(empty(layout));
         }
-        let ptr = unsafe {
-            if ordinary_alloc_covers(layout.align(), layout.size()) {
-                self.malloc(layout.size())
-            } else {
-                self.malloc_aligned(layout.size(), layout.align())
-            }
-        };
-        block(ptr, layout.size())
+        block(self.alloc(layout), layout.size())
     }
 
     #[inline]
@@ -287,14 +280,7 @@ unsafe impl Allocator for &Heap {
         if layout.size() == 0 {
             return Ok(empty(layout));
         }
-        let ptr = unsafe {
-            if ordinary_alloc_covers(layout.align(), layout.size()) {
-                self.zalloc(layout.size())
-            } else {
-                self.zalloc_aligned(layout.size(), layout.align())
-            }
-        };
-        block(ptr, layout.size())
+        block(self.alloc_zeroed(layout), layout.size())
     }
 
     #[inline]

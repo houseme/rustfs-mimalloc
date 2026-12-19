@@ -10,8 +10,40 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ## [0.8.2]
 
+### Breaking changes
+
+- Match the experimental `mi_profiler_sample_data_t` declaration in
+  mimalloc dev3. The inline array now declares the 1024-byte upper bound
+  in pointer-sized slots. Rebuild raw consumers. Only the prefix described
+  by `user_data_size` is present in a callback record. Use
+  `mi_profiler_sample_data_t::payload` without borrowing the entire struct.
+  The hook table version remains 2.
+
+### Added
+
+- Expose 36 additional raw bindings from the official Rust sys surface,
+  including the newly implemented legacy `mi_stats_merge` symbol, arena
+  diagnostics, external memory callbacks, checked array resizing, heap
+  strings, guarded sampling controls and explicit runtime lifecycle calls.
+  Keep `mi_realpath` and `mi_heap_realpath` off WASI.
+- Add `Heap::alloc`, `Heap::alloc_zeroed`, `Heap::dealloc`,
+  `Heap::merge_stats_to_subproc` and `ArenaId::as_raw`. Small ordinary heap
+  requests can use the native small-object path.
+- Compare official Rust link targets in `cargo xtask check-api`. Extend
+  ABI checks to cover the profiler data limit and the commit callback.
+- Add grow/shrink benchmarks for all three allocator modes, heap layout
+  benchmarks, mixed remote resize and free stress tests, and profiling
+  pressure checks that reconcile reported and dropped events.
+
 ### Fixed
 
+- Update mimalloc dev3 from [`dc306530` to `9284bdd5`](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...9284bdd5aeeb0182a9e734892ae14031fd7297d7)
+  (C version 30703). Sampled allocations now report the usable extent
+  of the returned pointer. Native pprof and shared statistics snapshots
+  synchronize with concurrent updates.
+- Inherit fixes for heap visitation during page reuse, sampled frees during
+  heap deletion, subprocess arena teardown, macOS fork handling and purge
+  timeouts. Deleting or destroying a heap from a profiler callback is invalid.
 - Avoid redundant address and power-of-two checks on word-aligned allocator
   resizes while preserving the raw API's checks for offset blocks.
 - Validate Linux native profiling frames in optimized builds without line
@@ -21,25 +53,20 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
+- Collecting an unused heap no longer creates a thread-local heap context.
+  Native delayed reuse and randomized hold-back now require `secure`
+  (level 4) with the upstream defaults.
 - Allow `MiMalloc` to reuse spare capacity in small over-aligned blocks on
   resize, retaining native heap and profiling checks.
 - Reuse one sample buffer when encoding pprof reports and move interned
-  line lists into the output. Share resolved frames with non-atomic reference
-  counts within a single report.
+  line lists into the output. Borrow input frames during encoding and use
+  non-atomic reference counts for sharing within each report.
 - Retry brief sample admission conflicts without parking allocator threads,
   and skip global recorder locks on empty drains.
-- Use the existing input borrow to keep frames alive during pprof encoding,
-  avoiding one atomic reference-count increment and decrement per unique frame.
 - Dispatch standard allocator resizes to ordinary mimalloc entry points
   when the original address and any replacement satisfy the new alignment.
 - Keep worker sample storage off the stack, skip unnecessary stack captures
   under queue saturation and widen the live-pointer filter to 512 bits per shard.
-
-### Added
-
-- Add grow/shrink benchmarks for all three allocator modes, mixed remote
-  resize and free stress tests, and profiling pressure checks that reconcile
-  reported and dropped events with the generated workload.
 
 ## [0.8.1] - 2026-12-08
 

@@ -1,6 +1,6 @@
 //! Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3.
 //!
-//! Pinned to upstream dev3 commit `dc306530` (C version 30703).
+//! Pinned to upstream dev3 commit `9284bdd5` (C version 30703).
 //!
 //! For a safe wrapper, use the `rustfs-mimalloc` crate.
 //!
@@ -235,6 +235,9 @@ pub struct mi_heap_area_t {
 pub type mi_output_fun = unsafe extern "C" fn(msg: *const c_char, arg: *mut c_void);
 pub type mi_error_fun = unsafe extern "C" fn(err: c_int, arg: *mut c_void);
 pub type mi_deferred_free_fun = unsafe extern "C" fn(force: bool, heartbeat: u64, arg: *mut c_void);
+/// Receives a null data pointer when the profiler has no free hook.
+/// Otherwise use [`mi_profiler_sample_data_t::payload`] for the writable extent.
+/// Profiler callbacks must not unwind or delete or destroy heaps.
 pub type mi_profiler_on_alloc_fun = unsafe extern "C" fn(
     profiler: *mut mi_profiler_t,
     profiler_data: *mut mi_profiler_sample_data_t,
@@ -244,6 +247,9 @@ pub type mi_profiler_on_alloc_fun = unsafe extern "C" fn(
     bytes_since_last_sample: u64,
     heap: *mut mi_heap_t,
 ) -> size_t;
+/// May run on another thread. Only read bytes initialized by the allocation
+/// hook. Heap deletion waits for outstanding free callbacks, so callbacks
+/// must not delete or destroy heaps.
 pub type mi_profiler_on_free_fun = unsafe extern "C" fn(
     profiler: *mut mi_profiler_t,
     profiler_data: *mut mi_profiler_sample_data_t,
@@ -289,16 +295,56 @@ pub type mi_block_visit_fun = unsafe extern "C" fn(
     arg: *mut c_void,
 ) -> bool;
 pub type mi_heap_visit_fun = unsafe extern "C" fn(heap: *mut mi_heap_t, arg: *mut c_void) -> bool;
+/// Experimental backing-memory callback for [`mi_manage_memory`]. A commit
+/// must make the range accessible and report whether it is zeroed. Return
+/// false on failure. Never unwind or recursively enter the allocator.
+pub type mi_commit_fun_t = unsafe extern "C" fn(
+    commit: bool,
+    start: *mut c_void,
+    size: size_t,
+    is_zero: *mut bool,
+    user_arg: *mut c_void,
+) -> bool;
 
 // ── Profiling ───────────────────────────────────────────────────────────────
 
+/// Maximum layout declared by `mimalloc-profile.h`.
+///
+/// Actual callback records can be shorter. Never form a reference to the
+/// entire struct or array from a callback pointer. Use [`Self::payload`].
 #[repr(C)]
 pub struct mi_profiler_sample_data_t {
     pub user_data_size: size_t,
-    pub user_data: [*mut c_void; 1],
+    pub user_data: [*mut c_void; MI_PROFILE_SAMPLE_DATA_MAX_SIZE / size_of::<*mut c_void>()],
 }
 
-/// Experimental mimalloc profiling hook table.
+impl mi_profiler_sample_data_t {
+    /// Return the possibly uninitialized payload for this callback, or
+    /// `None` if no data record was supplied. Native capacity is rounded to
+    /// pointer size and can differ from the requested sample data size.
+    ///
+    /// # Safety
+    /// Pass null or the live data pointer supplied by mimalloc. Only access
+    /// the result during this callback, respecting aliasing and initialization.
+    #[inline]
+    pub unsafe fn payload(
+        data: *mut Self,
+    ) -> Option<core::ptr::NonNull<[core::mem::MaybeUninit<u8>]>> {
+        let data = core::ptr::NonNull::new(data)?;
+        // SAFETY: The size prefix is always initialized. The backing record
+        // ends after this many payload bytes, possibly at the payload start.
+        unsafe {
+            let len = data.cast::<size_t>().read();
+            let start = data
+                .cast::<core::mem::MaybeUninit<u8>>()
+                .add(core::mem::offset_of!(Self, user_data));
+            Some(core::ptr::NonNull::slice_from_raw_parts(start, len))
+        }
+    }
+}
+
+/// Experimental mimalloc profiling hook table. Its callbacks must not
+/// delete or destroy heaps, including by dropping an owning Rust handle.
 #[repr(C)]
 pub struct mi_profiler_t {
     pub version: size_t,
@@ -342,8 +388,17 @@ unsafe extern "C" {
     pub fn mi_malloc(size: size_t) -> *mut c_void;
     pub fn mi_calloc(count: size_t, size: size_t) -> *mut c_void;
     pub fn mi_realloc(p: *mut c_void, newsize: size_t) -> *mut c_void;
+    /// Consumes a live allocation even on failure. Do not reuse or free
+    /// `p` after this call, including when the result is null.
+    pub fn mi_reallocf(p: *mut c_void, newsize: size_t) -> *mut c_void;
     pub fn mi_free(p: *mut c_void);
     pub fn mi_strdup(s: *const c_char) -> *mut c_char;
+    /// Read up to `n` accessible bytes or the first NUL. Free with [`mi_free`].
+    pub fn mi_strndup(s: *const c_char, n: size_t) -> *mut c_char;
+    /// Pass a NUL-terminated path and either a writable platform-sized
+    /// realpath buffer or null. Only free a result allocated by mimalloc.
+    #[cfg(not(target_os = "wasi"))]
+    pub fn mi_realpath(fname: *const c_char, resolved_name: *mut c_char) -> *mut c_char;
 }
 
 // ── Extended allocation ─────────────────────────────────────────────────────
@@ -771,8 +826,21 @@ unsafe extern "C" {
 
 unsafe extern "C" {
     pub fn mi_collect(force: bool);
+    /// Explicit process initialization for hosts that control allocator startup.
+    pub fn mi_process_init();
+    /// Final process teardown. Only for the embedding runtime after all
+    /// allocator users and callbacks have stopped, including TLS destructors.
+    pub fn mi_process_done();
+    /// Initialize the current thread's allocation context.
+    pub fn mi_thread_init();
+    /// End allocator use on the current thread. Invalidate all cached
+    /// contexts first and ensure no later use, including from destructors.
+    pub fn mi_thread_done();
     pub fn mi_thread_set_in_threadpool();
     pub fn mi_version() -> c_int;
+    pub fn mi_is_redirected() -> bool;
+    /// Print process diagnostics to the registered output destination.
+    pub fn mi_process_info_print();
     pub fn mi_process_info_print_out(out: Option<mi_output_fun>, arg: *mut c_void);
     pub fn mi_process_info(
         elapsed_msecs: *mut size_t,
@@ -789,8 +857,8 @@ unsafe extern "C" {
 // ── Heaps ───────────────────────────────────────────────────────────────────
 
 unsafe extern "C" {
-    /// Create a first-class heap. Never returns null; check nothing but free
-    /// the result eventually through [`mi_heap_delete`] or [`mi_heap_destroy`].
+    /// Create a first-class heap, returning null on allocation or TLS failure.
+    /// Release a successful result through [`mi_heap_delete`] or [`mi_heap_destroy`].
     ///
     /// # Safety
     /// The returned handle may be shared across threads (first-class heaps
@@ -816,7 +884,9 @@ unsafe extern "C" {
     /// no cached thread-local context views anywhere. The main heap is
     /// unaffected by this call (deleting it is a no-op there). All pointers
     /// allocated from the heap remain valid and frees on any thread keep
-    /// working, but the handle itself is invalid afterwards.
+    /// working, but the handle itself is invalid afterwards. Never call this
+    /// or [`mi_heap_destroy`] from a profiler callback. Deletion waits for
+    /// in-flight sampled frees before releasing heap metadata.
     pub fn mi_heap_delete(heap: *mut mi_heap_t);
     /// Release the calling thread's context and permanently disable its heap
     /// allocations. Existing blocks remain valid and may be freed on any thread.
@@ -830,7 +900,8 @@ unsafe extern "C" {
     /// from the heap becomes dangling the moment the call returns: nothing
     /// may read, write or free them afterwards. Main heaps are unaffected.
     pub fn mi_heap_destroy(heap: *mut mi_heap_t);
-    /// Collects this heap's context on the caller, not all of its worker contexts.
+    /// Collect the caller's context if present. No new context is created
+    /// for this heap solely to perform collection.
     pub fn mi_heap_collect(heap: *mut mi_heap_t, force: bool);
     pub fn mi_heap_main() -> *mut mi_heap_t;
     pub fn mi_heap_of(p: *const c_void) -> *mut mi_heap_t;
@@ -881,6 +952,26 @@ unsafe extern "C" {
     /// As `mi_heap_malloc_small`, zero-initializing the returned block.
     pub fn mi_heap_zalloc_small(heap: *mut mi_heap_t, size: size_t) -> *mut c_void;
     pub fn mi_heap_realloc(heap: *mut mi_heap_t, p: *mut c_void, newsize: size_t) -> *mut c_void;
+    /// As [`mi_reallocf`], on the original heap. Failure also consumes `p`.
+    pub fn mi_heap_reallocf(heap: *mut mi_heap_t, p: *mut c_void, newsize: size_t) -> *mut c_void;
+    /// Copy a NUL-terminated string into this heap.
+    pub fn mi_heap_strdup(heap: *mut mi_heap_t, s: *const c_char) -> *mut c_char;
+    /// As [`mi_strndup`], allocating from this heap.
+    pub fn mi_heap_strndup(heap: *mut mi_heap_t, s: *const c_char, n: size_t) -> *mut c_char;
+    /// As [`mi_realpath`], allocating from this heap when the output is null.
+    #[cfg(not(target_os = "wasi"))]
+    pub fn mi_heap_realpath(
+        heap: *mut mi_heap_t,
+        fname: *const c_char,
+        resolved_name: *mut c_char,
+    ) -> *mut c_char;
+    /// Experimental utilization hint for a live allocation. Use only
+    /// while the owning page and its allocation queue are quiescent.
+    pub fn mi_unsafe_heap_page_is_under_utilized(
+        heap: *mut mi_heap_t,
+        p: *mut c_void,
+        perc_threshold: size_t,
+    ) -> bool;
     pub fn mi_heap_reallocn(
         heap: *mut mi_heap_t,
         p: *mut c_void,
@@ -989,6 +1080,15 @@ unsafe extern "C" {
     /// The returned handle belongs to the calling thread; do not send it to another thread.
     pub fn mi_theap_get_default() -> *mut mi_theap_t;
     pub fn mi_theap_set_default(theap: *mut mi_theap_t) -> *mut mi_theap_t;
+    /// Configure guarded sampling on this thread context when compiled in.
+    /// Rate zero disables it. A zero seed selects a random starting point.
+    pub fn mi_theap_guarded_set_sample_rate(
+        theap: *mut mi_theap_t,
+        sample_rate: size_t,
+        seed: size_t,
+    );
+    /// Limit guarded allocations to the inclusive byte-size range.
+    pub fn mi_theap_guarded_set_size_bound(theap: *mut mi_theap_t, min: size_t, max: size_t);
     pub fn mi_theap_collect(theap: *mut mi_theap_t, force: bool);
     /// Owner-thread only. Abandons pages while preserving live allocations and
     /// the parent heap. Invalidates this handle and every cached `ThreadHeap`
@@ -1086,6 +1186,29 @@ pub unsafe fn mi_theap_zalloc_csize(theap: *mut mi_theap_t, size: size_t) -> *mu
 // ── Arena management ────────────────────────────────────────────────────────
 
 unsafe extern "C" {
+    /// Reserve huge OS pages across NUMA nodes. The timeout is in milliseconds.
+    pub fn mi_reserve_huge_os_pages_interleave(
+        pages: size_t,
+        numa_nodes: size_t,
+        timeout_msecs: size_t,
+    ) -> c_int;
+    /// Reserve huge OS pages on the specified NUMA node.
+    pub fn mi_reserve_huge_os_pages_at(
+        pages: size_t,
+        numa_node: c_int,
+        timeout_msecs: size_t,
+    ) -> c_int;
+    /// As [`mi_reserve_huge_os_pages_at`], with optional exclusivity.
+    /// A non-null output must be writable for one arena identifier.
+    pub fn mi_reserve_huge_os_pages_at_ex(
+        pages: size_t,
+        numa_node: c_int,
+        timeout_msecs: size_t,
+        exclusive: bool,
+        arena_id: *mut mi_arena_id_t,
+    ) -> c_int;
+    /// Reserve non-exclusive native memory. Zero indicates success.
+    pub fn mi_reserve_os_memory(size: size_t, commit: bool, allow_large: bool) -> c_int;
     pub fn mi_reserve_os_memory_ex(
         size: size_t,
         commit: bool,
@@ -1093,6 +1216,19 @@ unsafe extern "C" {
         exclusive: bool,
         arena_id: *mut mi_arena_id_t,
     ) -> c_int;
+    /// Transfer an exclusively owned OS region to the allocator. Its backing
+    /// must outlive the arena, and all commitment, pinning, and zeroing flags
+    /// must be accurate. Unpinned regions must support native memory operations.
+    pub fn mi_manage_os_memory(
+        start: *mut c_void,
+        size: size_t,
+        is_committed: bool,
+        is_pinned: bool,
+        is_zero: bool,
+        numa_node: c_int,
+    ) -> bool;
+    /// As [`mi_manage_os_memory`], with optional exclusive use. A non-null
+    /// output must be writable for one arena identifier.
     pub fn mi_manage_os_memory_ex(
         start: *mut c_void,
         size: size_t,
@@ -1101,6 +1237,21 @@ unsafe extern "C" {
         is_zero: bool,
         numa_node: c_int,
         exclusive: bool,
+        arena_id: *mut mi_arena_id_t,
+    ) -> bool;
+    /// As [`mi_manage_os_memory_ex`], with an experimental commit callback.
+    /// Its code and state must stay valid for concurrent calls throughout
+    /// the arena's lifetime. Do not unwind across the C boundary.
+    pub fn mi_manage_memory(
+        start: *mut c_void,
+        size: size_t,
+        is_committed: bool,
+        is_pinned: bool,
+        is_zero: bool,
+        numa_node: c_int,
+        exclusive: bool,
+        commit_fun: Option<mi_commit_fun_t>,
+        commit_fun_arg: *mut c_void,
         arena_id: *mut mi_arena_id_t,
     ) -> bool;
     pub fn mi_arena_min_alignment() -> size_t;
@@ -1112,6 +1263,12 @@ unsafe extern "C" {
     /// Test address membership without reading the pointed-to memory.
     /// `arena_id` must be valid; `p` need not be an allocated block.
     pub fn mi_arena_contains(arena_id: mi_arena_id_t, p: *const c_void) -> bool;
+    /// Print the main heap's arena layout. Pauses arena purging temporarily.
+    /// Use on a quiescent allocator, outside callbacks. Concurrent activity
+    /// can make the diagnostic output inconsistent.
+    pub fn mi_arenas_print();
+    /// Same diagnostic and restrictions as [`mi_arenas_print`].
+    pub fn mi_debug_show_arenas();
     pub fn mi_arenas_purge();
     pub fn mi_heap_new_in_arena(arena_id: mi_arena_id_t) -> *mut mi_heap_t;
 }
@@ -1129,6 +1286,8 @@ unsafe extern "C" {
     pub fn mi_option_set_default(option: mi_option_t, value: c_long);
     pub fn mi_option_set_enabled(option: mi_option_t, enable: bool);
     pub fn mi_option_set_enabled_default(option: mi_option_t, enable: bool);
+    /// Print current options to the registered output destination.
+    pub fn mi_options_print();
     pub fn mi_options_print_out(out: Option<mi_output_fun>, arg: *mut c_void);
 }
 
@@ -1212,6 +1371,39 @@ unsafe extern "C" {
 // ── POSIX-compatible ────────────────────────────────────────────────────────
 
 unsafe extern "C" {
+    /// Checked free. A mimalloc pointer must still be live and exclusively owned.
+    pub fn mi_cfree(p: *mut c_void) -> bool;
+    /// Microsoft-compatible [`mi_expand`], setting errno on failure.
+    pub fn mi__expand(p: *mut c_void, newsize: size_t) -> *mut c_void;
+    pub fn mi_malloc_good_size(size: size_t) -> size_t;
+    /// Allocate with OS page alignment.
+    pub fn mi_valloc(size: size_t) -> *mut c_void;
+    /// Allocate with OS page alignment and round the size up to a page.
+    pub fn mi_pvalloc(size: size_t) -> *mut c_void;
+    /// C11 argument order. Pass a nonzero power-of-two alignment first.
+    pub fn mi_aligned_alloc(alignment: size_t, size: size_t) -> *mut c_void;
+    /// Checked product. A failure preserves the old allocation.
+    pub fn mi_reallocarray(p: *mut c_void, count: size_t, size: size_t) -> *mut c_void;
+    /// Pass a writable pointer to a pointer (`void **`) containing null or
+    /// a live allocation. On success updates the slot. Zero total frees the
+    /// old block and clears the slot. Errors preserve the slot.
+    pub fn mi_reallocarr(ptrp: *mut c_void, count: size_t, size: size_t) -> c_int;
+    /// For null or an originally zero-initialized aligned block. Zeroes
+    /// growth beyond the previous usable capacity.
+    pub fn mi_aligned_recalloc(
+        p: *mut c_void,
+        newcount: size_t,
+        size: size_t,
+        alignment: size_t,
+    ) -> *mut c_void;
+    /// As [`mi_aligned_recalloc`] with the alignment applied at a byte offset.
+    pub fn mi_aligned_offset_recalloc(
+        p: *mut c_void,
+        newcount: size_t,
+        size: size_t,
+        alignment: size_t,
+        offset: size_t,
+    ) -> *mut c_void;
     pub fn mi_posix_memalign(p: *mut *mut c_void, alignment: size_t, size: size_t) -> c_int;
     pub fn mi_memalign(alignment: size_t, size: size_t) -> *mut c_void;
     pub fn mi_malloc_size(p: *const c_void) -> size_t;
@@ -1223,7 +1415,12 @@ unsafe extern "C" {
 unsafe extern "C" {
     pub fn mi_stats_get_json(buf_size: size_t, buf: *mut c_char) -> *mut c_char;
     pub fn mi_stats_print_out(out: Option<mi_output_fun>, arg: *mut c_void);
+    /// Merge the calling thread's main-heap counters into the subprocess.
+    /// This legacy entry point does not clear process-wide statistics.
     pub fn mi_stats_reset();
+    /// Compatibility export with the same behavior as [`mi_stats_reset`].
+    #[deprecated(note = "use mi_stats_reset or the explicit heap statistics merge APIs")]
+    pub fn mi_stats_merge();
     /// Native block size for a statistics bin, or zero when out of range.
     pub fn mi_stats_get_bin_size(bin: size_t) -> size_t;
     pub fn mi_heap_stats_get_json(
@@ -1274,8 +1471,9 @@ unsafe extern "C" {
     /// Create a new subprocess. Call `mi_subproc_add_current_thread` on a
     /// freshly created thread before it allocates.
     pub fn mi_subproc_new() -> mi_subproc_id_t;
-    /// Destroy a subprocess created with `mi_subproc_new`. Its heaps must no
-    /// longer be used; live blocks move to the main subprocess.
+    /// Destroy a subprocess created with `mi_subproc_new`, including its
+    /// main heap, pages and arenas. All threads must be quiescent and no
+    /// heap handles, allocations or arena identifiers may be used afterwards.
     pub fn mi_subproc_destroy(subproc: mi_subproc_id_t);
     /// Attach the calling thread to `subproc`. Call right after thread creation,
     /// before the thread allocates.

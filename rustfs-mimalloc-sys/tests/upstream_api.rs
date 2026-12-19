@@ -9,6 +9,8 @@ struct Profiler {
     last_alloc: AtomicPtr<c_void>,
     last_free: AtomicPtr<c_void>,
     last_size: AtomicUsize,
+    payload_len: AtomicUsize,
+    payload_checks: AtomicUsize,
     snapshots: AtomicUsize,
     nested_once: AtomicBool,
     nested_completed: AtomicUsize,
@@ -16,7 +18,7 @@ struct Profiler {
 
 unsafe extern "C" fn allocated(
     profiler: *mut mi_profiler_t,
-    _: *mut mi_profiler_sample_data_t,
+    data: *mut mi_profiler_sample_data_t,
     ptr: *mut c_void,
     requested_size: usize,
     _: usize,
@@ -27,6 +29,13 @@ unsafe extern "C" fn allocated(
     profiler.allocations.fetch_add(1, Ordering::Relaxed);
     profiler.last_alloc.store(ptr, Ordering::Relaxed);
     profiler.last_size.store(requested_size, Ordering::Relaxed);
+    // SAFETY: This callback owns the variable-length data area. Initialize
+    // only its reported prefix, including any native pointer-size rounding.
+    if let Some(mut payload) = unsafe { mi_profiler_sample_data_t::payload(data) } {
+        profiler.payload_len.store(payload.len(), Ordering::Relaxed);
+        // SAFETY: The slice covers only this sample's writable data.
+        unsafe { payload.as_mut() }.fill(std::mem::MaybeUninit::new(0xa5));
+    }
     if profiler.nested_once.swap(false, Ordering::Relaxed) {
         // A bounded nested allocation detects reentrancy without an unbounded
         // recursion failure. It must not produce another profiler callback.
@@ -42,13 +51,22 @@ unsafe extern "C" fn allocated(
 }
 unsafe extern "C" fn freed(
     profiler: *mut mi_profiler_t,
-    _: *mut mi_profiler_sample_data_t,
+    data: *mut mi_profiler_sample_data_t,
     ptr: *mut c_void,
     _: *mut mi_heap_t,
 ) {
     let profiler = unsafe { &*profiler.cast::<Profiler>() };
     profiler.frees.fetch_add(1, Ordering::Relaxed);
     profiler.last_free.store(ptr, Ordering::Relaxed);
+    // SAFETY: The matching allocation callback initialized the complete
+    // reported payload. The native record stays live until this hook returns.
+    if let Some(payload) = unsafe { mi_profiler_sample_data_t::payload(data) } {
+        let bytes =
+            unsafe { std::slice::from_raw_parts(payload.cast::<u8>().as_ptr(), payload.len()) };
+        if bytes.iter().all(|&byte| byte == 0xa5) {
+            profiler.payload_checks.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 unsafe extern "C" fn snapshot(profiler: *mut mi_profiler_t) {
     unsafe { &*profiler.cast::<Profiler>() }
@@ -72,9 +90,79 @@ fn test_profiler() -> Profiler {
         last_alloc: AtomicPtr::new(std::ptr::null_mut()),
         last_free: AtomicPtr::new(std::ptr::null_mut()),
         last_size: AtomicUsize::new(0),
+        payload_len: AtomicUsize::new(usize::MAX),
+        payload_checks: AtomicUsize::new(0),
         snapshots: AtomicUsize::new(0),
         nested_once: AtomicBool::new(false),
         nested_completed: AtomicUsize::new(0),
+    }
+}
+
+fn sampled_capacity_and_callback_storage_match_native_bounds() {
+    const ATTEMPTS: usize = 2048;
+    assert_eq!(
+        size_of::<mi_profiler_sample_data_t>(),
+        std::mem::offset_of!(mi_profiler_sample_data_t, user_data)
+            + MI_PROFILE_SAMPLE_DATA_MAX_SIZE
+    );
+    // SAFETY: A null pointer represents an absent callback record.
+    assert!(unsafe { mi_profiler_sample_data_t::payload(std::ptr::null_mut()) }.is_none());
+    for requested in [
+        0,
+        9,
+        MI_PROFILE_SAMPLE_DATA_MAX_SIZE,
+        MI_PROFILE_SAMPLE_DATA_MAX_SIZE + 1,
+    ] {
+        let mut profiler = test_profiler();
+        profiler.hooks.sample_data_size = requested;
+        let mut blocks = Vec::with_capacity(ATTEMPTS);
+        // SAFETY: The serial integration binary owns this registration.
+        // Keep the hook table and all blocks live through the sampling pass.
+        unsafe {
+            let heap = mi_heap_main();
+            mi_free(mi_heap_malloc(heap, 64));
+            assert!(mi_heap_profile(heap, &mut profiler.hooks));
+            mi_profiler_start(&mut profiler.hooks);
+            for allocate in [mi_umalloc, mi_uzalloc] {
+                let mut sampled = false;
+                // Keep unsampled blocks until a refill triggers lazy sampling.
+                for _ in 0..ATTEMPTS {
+                    let before = profiler.allocations.load(Ordering::Relaxed);
+                    let mut usable = 0;
+                    let p = allocate(1024, &mut usable);
+                    assert!(!p.is_null());
+                    assert!(usable >= 1024);
+                    assert_eq!(usable, mi_usable_size(p));
+                    blocks.push(p);
+                    if profiler.allocations.load(Ordering::Relaxed) != before {
+                        assert_eq!(profiler.last_alloc.load(Ordering::Relaxed), p);
+                        sampled = true;
+                        break;
+                    }
+                    if !MI_PROFILE_ENABLED {
+                        break;
+                    }
+                }
+                assert_eq!(sampled, MI_PROFILE_ENABLED);
+                for p in blocks.drain(..) {
+                    mi_free(p);
+                }
+            }
+            mi_profiler_stop(&mut profiler.hooks);
+            assert!(mi_heap_profile_detach(heap, &mut profiler.hooks));
+        }
+        if MI_PROFILE_ENABLED {
+            let expected = requested
+                .min(MI_PROFILE_SAMPLE_DATA_MAX_SIZE)
+                .next_multiple_of(size_of::<*mut c_void>());
+            assert_eq!(profiler.payload_len.load(Ordering::Relaxed), expected);
+            assert_eq!(
+                profiler.payload_checks.load(Ordering::Relaxed),
+                profiler.allocations.load(Ordering::Relaxed)
+            );
+        } else {
+            assert_eq!(profiler.payload_checks.load(Ordering::Relaxed), 0);
+        }
     }
 }
 
@@ -675,14 +763,112 @@ fn destroyed_heap_address_reuse_invalidates_cached_theap() {
     }
 }
 
-// Process-global profiler registration requires a single-threaded executable,
-// with no Rust test-harness threads allocating concurrently (especially override).
+fn official_rust_sys_exports_link_and_preserve_ownership() {
+    // Link lifecycle, diagnostic and OS reservation functions without
+    // tearing down this process, printing addresses or reserving huge pages.
+    std::hint::black_box([
+        mi_process_init as *const (),
+        mi_process_done as *const (),
+        mi_thread_init as *const (),
+        mi_thread_done as *const (),
+        mi_process_info_print as *const (),
+        mi_options_print as *const (),
+        mi_arenas_print as *const (),
+        mi_debug_show_arenas as *const (),
+        mi_manage_memory as *const (),
+        mi_manage_os_memory as *const (),
+        mi_reserve_os_memory as *const (),
+        mi_reserve_huge_os_pages_at as *const (),
+        mi_reserve_huge_os_pages_at_ex as *const (),
+        mi_reserve_huge_os_pages_interleave as *const (),
+        mi_theap_guarded_set_sample_rate as *const (),
+        mi_theap_guarded_set_size_bound as *const (),
+        mi_unsafe_heap_page_is_under_utilized as *const (),
+        mi_is_redirected as *const (),
+    ]);
+    #[cfg(not(target_os = "wasi"))]
+    std::hint::black_box([mi_heap_realpath as *const (), mi_realpath as *const ()]);
+
+    // SAFETY: Every input string is NUL-terminated, and the heap outlives
+    // its blocks. Release only the pointer retained by each operation.
+    unsafe {
+        let heap = mi_heap_new();
+        assert!(!heap.is_null());
+        let s = c"sample".as_ptr();
+        for (p, expected) in [
+            (mi_strndup(s, 3), c"sam"),
+            (mi_heap_strdup(heap, s), c"sample"),
+            (mi_heap_strndup(heap, s, 4), c"samp"),
+        ] {
+            assert!(!p.is_null());
+            assert_eq!(std::ffi::CStr::from_ptr(p), expected);
+            mi_free(p.cast());
+        }
+        let p = mi_heap_malloc(heap, 32);
+        assert!(!p.is_null());
+        let p = mi_heap_reallocf(heap, p, 256);
+        assert!(!p.is_null());
+        mi_free(p);
+        mi_heap_delete(heap);
+
+        let mut p = mi_reallocarray(std::ptr::null_mut(), 8, 16);
+        assert!(!p.is_null());
+        p.cast::<u8>().write_bytes(0xab, 128);
+        let old = p;
+        assert_ne!(
+            mi_reallocarr(std::ptr::from_mut(&mut p).cast(), usize::MAX, 2),
+            0
+        );
+        assert_eq!(p, old);
+        assert_eq!(mi_reallocarr(std::ptr::from_mut(&mut p).cast(), 16, 16), 0);
+        assert_eq!(
+            std::slice::from_raw_parts(p.cast::<u8>(), 128),
+            &[0xab; 128]
+        );
+        assert_eq!(mi_reallocarr(std::ptr::from_mut(&mut p).cast(), 0, 16), 0);
+        assert!(p.is_null());
+
+        let aligned = mi_aligned_alloc(256, 512);
+        assert!(!aligned.is_null());
+        assert_eq!(aligned.addr() % 256, 0);
+        assert!(mi_cfree(aligned));
+        for p in [mi_valloc(73), mi_pvalloc(73)] {
+            assert!(!p.is_null());
+            assert!(mi_usable_size(p) >= 73);
+            mi_free(p);
+        }
+        for (p, offset) in [
+            (mi_aligned_recalloc(std::ptr::null_mut(), 2, 64, 128), 0),
+            (
+                mi_aligned_offset_recalloc(std::ptr::null_mut(), 2, 64, 128, 3),
+                3,
+            ),
+        ] {
+            assert!(!p.is_null());
+            assert_eq!((p.addr() + offset) % 128, 0);
+            assert_eq!(std::slice::from_raw_parts(p.cast::<u8>(), 128), &[0; 128]);
+            mi_free(p);
+        }
+        assert_eq!(mi_malloc_good_size(73), mi_good_size(73));
+        let p = mi_reallocf(std::ptr::null_mut(), 73);
+        assert!(!p.is_null());
+        let resized = mi__expand(p, 73);
+        assert!(resized.is_null() || resized == p);
+        mi_free(p);
+    }
+}
+
 fn official_statistics_exports_link() {
     unsafe extern "C" fn count_output(_: *const c_char, arg: *mut c_void) {
         unsafe { *arg.cast::<usize>() += 1 };
     }
 
     unsafe {
+        #[expect(
+            deprecated,
+            reason = "verify the newly implemented compatibility export"
+        )]
+        mi_stats_merge();
         let heap = mi_heap_new();
         assert!(!heap.is_null());
         let ptr = mi_heap_malloc(heap, 73);
@@ -922,6 +1108,7 @@ fn main() {
     additional_allocation_symbols_link_and_preserve_data();
     sized_reallocation_preserves_only_the_requested_prefix();
     usable_size_outputs_work_on_native_allocations();
+    official_rust_sys_exports_link_and_preserve_ownership();
     official_statistics_exports_link();
     legacy_heap_region_query_is_linked();
     page_callbacks_balance_acquisitions_and_support_veto();
@@ -939,6 +1126,7 @@ fn main() {
     #[cfg(all(feature = "override", not(target_os = "windows")))]
     override_routes_system_allocations_to_mimalloc();
     profiler_callbacks_match_upstream_abi();
+    sampled_capacity_and_callback_storage_match_native_bounds();
     aligned_profiler_callbacks_report_the_user_pointer_and_size();
     profiler_reaches_new_heaps_and_workers_without_recursive_samples();
     pprof_snapshot_matches_build_sampling_mode();

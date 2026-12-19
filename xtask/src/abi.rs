@@ -18,6 +18,10 @@ const LAYOUTS: [&str; 3] = [
     "mi_profiler_t",
 ];
 
+fn is_callback(name: &str) -> bool {
+    name == "mi_commit_fun_t" || (name.starts_with("mi_") && name.ends_with("_fun"))
+}
+
 fn c_type(kind: &Type) -> Result<String> {
     match kind {
         Type::Ptr(pointer) => {
@@ -47,10 +51,7 @@ fn c_type(kind: &Type) -> Result<String> {
                     .get_ident()
                     .map(ToString::to_string)
                     .unwrap_or_default();
-                ensure!(
-                    name.starts_with("mi_") && name.ends_with("_fun"),
-                    "unsupported optional ABI type: {name}"
-                );
+                ensure!(is_callback(&name), "unsupported optional ABI type: {name}");
                 return Ok(format!("{name}*"));
             }
             ensure!(
@@ -73,6 +74,35 @@ fn c_type(kind: &Type) -> Result<String> {
         }
         _ => bail!("unsupported Rust FFI type"),
     }
+}
+
+fn array_length(len: &syn::Expr) -> Result<String> {
+    use syn::{BinOp, Expr, GenericArgument, PathArguments};
+
+    if let Expr::Lit(_) = len {
+        return Ok(api::integer(len)?.to_string());
+    }
+    // Cross compilation requires the target compiler's pointer width.
+    if let Expr::Binary(expr) = len
+        && matches!(expr.op, BinOp::Div(_))
+        && let Expr::Path(limit) = &*expr.left
+        && limit.path.is_ident("MI_PROFILE_SAMPLE_DATA_MAX_SIZE")
+        && let Expr::Call(call) = &*expr.right
+        && call.args.is_empty()
+        && let Expr::Path(function) = &*call.func
+        && function.path.segments.len() == 1
+        && let Some(segment) = function.path.segments.first()
+        && segment.ident == "size_of"
+        && let PathArguments::AngleBracketed(args) = &segment.arguments
+        && args.args.len() == 1
+        && let Some(GenericArgument::Type(ty)) = args.args.first()
+    {
+        return Ok(format!(
+            "MI_PROFILE_SAMPLE_DATA_MAX_SIZE / sizeof({})",
+            c_type(ty)?
+        ));
+    }
+    bail!("unsupported array length")
 }
 
 fn result(kind: &ReturnType) -> Result<String> {
@@ -131,10 +161,16 @@ pub fn generate(source: &str) -> Result<(String, usize, usize)> {
     let mut functions = Vec::new();
     for item in &file.items {
         match item {
-            Item::Const(item) if item.ident == "MI_STAT_VERSION" => {
+            Item::Const(item)
+                if matches!(
+                    item.ident.to_string().as_str(),
+                    "MI_STAT_VERSION" | "MI_PROFILE_VERSION" | "MI_PROFILE_SAMPLE_DATA_MAX_SIZE"
+                ) =>
+            {
+                let name = &item.ident;
                 let version = api::integer(&item.expr)?;
                 lines.push(format!(
-                    "_Static_assert(MI_STAT_VERSION == {version}, \"statistics version\");"
+                    "_Static_assert({name} == {version}, \"{name} value\");"
                 ));
             }
             Item::Enum(item) if item.ident == "mi_on_page_event_t" => {
@@ -149,7 +185,7 @@ pub fn generate(source: &str) -> Result<(String, usize, usize)> {
                     ));
                 }
             }
-            Item::Type(item) if item.ident.to_string().ends_with("_fun") => {
+            Item::Type(item) if is_callback(&item.ident.to_string()) => {
                 let name = item.ident.to_string();
                 let Type::FnPtr(callback) = item.ty.as_ref() else {
                     bail!("unparsed callback {name}")
@@ -254,16 +290,10 @@ pub fn generate(source: &str) -> Result<(String, usize, usize)> {
                 .as_ref()
                 .ok_or_else(|| anyhow::anyhow!("unnamed ABI field"))?;
             if let Type::Array(array) = &field.ty {
-                let syn::Expr::Lit(length) = &array.len else {
-                    bail!("unsupported array length")
-                };
-                let syn::Lit::Int(length) = &length.lit else {
-                    bail!("unsupported array length")
-                };
                 lines.push(format!(
                     "  {} {field_name}[{}];",
                     c_type(&array.elem)?,
-                    length.base10_parse::<usize>()?
+                    array_length(&array.len)?
                 ));
             } else {
                 lines.push(format!("  {} {field_name};", c_type(&field.ty)?));
@@ -381,6 +411,16 @@ pub fn controls(args: &mut Args) -> Result<()> {
             "pub reserved: u64,",
             "mi_profiler_t.reserved type",
         ),
+        (
+            "MI_PROFILE_SAMPLE_DATA_MAX_SIZE / size_of::<*mut c_void>()",
+            "1",
+            "mi_profiler_sample_data_t sizeof",
+        ),
+        (
+            "MI_PROFILE_SAMPLE_DATA_MAX_SIZE: size_t = 1024",
+            "MI_PROFILE_SAMPLE_DATA_MAX_SIZE: size_t = 512",
+            "MI_PROFILE_SAMPLE_DATA_MAX_SIZE value",
+        ),
     ] {
         let changed = original.replacen(before, after, 1);
         ensure!(changed != original, "mutation did not match");
@@ -414,7 +454,7 @@ pub fn controls(args: &mut Args) -> Result<()> {
         .is_err(),
         "option ID mutation escaped"
     );
-    println!("All 8 ABI/option controls passed");
+    println!("All 10 ABI/option controls passed");
     Ok(())
 }
 

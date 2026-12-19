@@ -29,7 +29,7 @@ fn main() {
 
 | Feature | Description |
 |---------|-------------|
-| `secure` | Metadata guard pages, checked frees and encoded/randomized free lists (MI_SECURE=4) |
+| `secure` | Metadata guards, checked frees, randomized free lists and delayed reuse (MI_SECURE=4) |
 | `secure_basic` | Metadata guards and encoded free lists (MI_SECURE=1) |
 | `secure_checked` | Basic protections plus checked frees and stronger free-list encoding (MI_SECURE=2) |
 | `debug` | mimalloc debug checks |
@@ -122,7 +122,7 @@ preserve the correct free path when the original allocation was over-aligned.
 
 ### Migration from 0.5
 
-The submodule is pinned to upstream **dev3 (`dc306530`)**, with C version
+The submodule is pinned to upstream **dev3 (`9284bdd5`)**, with C version
 30703. The latest official release is v3.7.2. QSBR's experimental constructor is raw sys FFI
 and requires a host runtime adapter; ordinary builds return null/ENOSYS. It has
 no owning `Heap` wrapper. The deprecated guarded-precise control retains ID 31
@@ -190,16 +190,28 @@ Call this from custom thread-pool worker threads to set mimalloc's current-threa
 
 ### Heap & Arena
 
+The following layout-based methods are available in the 0.8.2 source.
+Small ordinary requests use the native small-object entry points.
+
 ```rust
+use core::alloc::Layout;
 use rustfs_mimalloc::heap::Heap;
 
 let heap = Heap::new().unwrap();
+let layout = Layout::from_size_align(128, 64).unwrap();
+let ptr = heap.alloc_zeroed(layout);
+assert!(!ptr.is_null());
+// SAFETY: Allocation succeeded and the original layout is unchanged.
 unsafe {
-    let ptr = heap.malloc(128);
-    rustfs_mimalloc_sys::mi_free(ptr as *mut core::ffi::c_void);
+    assert_eq!(*ptr, 0);
+    heap.dealloc(ptr, layout);
 }
 heap.delete();
 ```
+
+`Heap::alloc` leaves the bytes uninitialized. `Heap::dealloc` supports a
+remote free when the caller owns the block and knows its original layout.
+`ArenaId::as_raw` returns a borrowed native handle for sys calls.
 
 Heap introspection takes closures instead of raw C callbacks — the walk
 reports page areas plus live blocks (area-level visits carry `None`), and
@@ -225,6 +237,9 @@ heap.delete();
 Cached `ThreadHeap` views offer the same `visit_blocks` plus a safe
 `merge_stats_to_parent()` so long-lived worker contexts appear in
 `Heap::stats_json()` without waiting for thread exit.
+`Heap::merge_stats_to_subproc()` transfers the counters already accumulated
+on the heap and clears the transferred values. Other workers must merge
+their own thread-local counters first if those are needed in the snapshot.
 
 ## Builds Without Allocation Profiling
 

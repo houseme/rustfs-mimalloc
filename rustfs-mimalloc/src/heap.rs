@@ -1,5 +1,7 @@
 //! Heap and arena operations for advanced memory management.
 
+use crate::{MI_SMALL_SIZE_MAX, ordinary_alloc_covers};
+use core::alloc::Layout;
 use core::ffi::c_void;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
@@ -20,6 +22,7 @@ pub enum ArenaError {
 /// Allocations from a heap can be freed from any thread.
 /// Reallocation uses the heap that currently owns the block.
 /// Dropping a `Heap` moves its live blocks to the main heap (via `mi_heap_delete`).
+/// Do not drop, delete or destroy an owning heap in a profiler callback.
 pub struct Heap {
     ptr: NonNull<rustfs_mimalloc_sys::mi_heap_t>,
     owned: bool,
@@ -326,6 +329,53 @@ impl ThreadHeap<'_> {
 }
 
 impl Heap {
+    /// Allocate a block for a Rust layout, returning null on failure.
+    /// Free the result with [`Self::dealloc`] and the same layout, or `mi_free`.
+    /// A zero-sized request follows native malloc semantics.
+    #[inline]
+    pub fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: The borrow keeps the heap alive. The native small entry
+        // point requires a bounded size and ordinary alignment.
+        unsafe {
+            if !ordinary_alloc_covers(layout.align(), layout.size()) {
+                self.malloc_aligned(layout.size(), layout.align())
+            } else if layout.size() <= MI_SMALL_SIZE_MAX {
+                rustfs_mimalloc_sys::mi_heap_malloc_small(self.as_ptr(), layout.size()).cast()
+            } else {
+                self.malloc(layout.size())
+            }
+        }
+    }
+
+    /// Like [`Self::alloc`], with all requested bytes zero-initialized.
+    #[inline]
+    pub fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: As in alloc, check alignment and size before selecting
+        // the specialized zeroed allocator.
+        unsafe {
+            if !ordinary_alloc_covers(layout.align(), layout.size()) {
+                self.zalloc_aligned(layout.size(), layout.align())
+            } else if layout.size() <= MI_SMALL_SIZE_MAX {
+                rustfs_mimalloc_sys::mi_heap_zalloc_small(self.as_ptr(), layout.size()).cast()
+            } else {
+                self.zalloc(layout.size())
+            }
+        }
+    }
+
+    /// Free a block obtained from [`Self::alloc`] or [`Self::alloc_zeroed`].
+    ///
+    /// # Safety
+    /// Pass the original layout and a live, exclusively owned block. The
+    /// caller must not use the pointer again. Remote frees are supported.
+    #[inline]
+    pub unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: The caller supplies the exact original size and alignment.
+        unsafe {
+            rustfs_mimalloc_sys::mi_free_sized_aligned(ptr.cast(), layout.size(), layout.align())
+        }
+    }
+
     /// Allocate `size` bytes from this heap with a best-effort reservation for
     /// in-place growth to `reserve` bytes total. Returns null on failure.
     ///
@@ -405,7 +455,7 @@ impl Heap {
     /// Aligned allocations can use this arena even above the native page
     /// alignment. The arena must have room for the block and its alignment.
     pub fn new_in_arena(arena_id: ArenaId) -> Option<Self> {
-        NonNull::new(unsafe { rustfs_mimalloc_sys::mi_heap_new_in_arena(arena_id.0) })
+        NonNull::new(unsafe { rustfs_mimalloc_sys::mi_heap_new_in_arena(arena_id.as_raw()) })
             .map(Self::owned)
     }
 
@@ -781,9 +831,9 @@ impl Heap {
 
     /// Collect this heap's allocation context for the calling thread.
     ///
-    /// Upstream resolves the caller's thread-local context; it does not visit
-    /// every worker using this heap. Arrange collection on each owning worker
-    /// when reclaiming an idle thread pool's pages.
+    /// Without an existing thread-local context, only heap-wide resources
+    /// are collected. The call does not create a worker context. Arrange
+    /// collection on each owning worker to reclaim an idle pool's pages.
     pub fn collect(&self, force: bool) {
         unsafe { rustfs_mimalloc_sys::mi_heap_collect(self.ptr.as_ptr(), force) }
     }
@@ -796,6 +846,14 @@ impl Heap {
     pub fn set_debug_fill_preserve(&self, preserve: usize) {
         // SAFETY: this handle keeps the heap alive and the upstream setting is atomic.
         unsafe { rustfs_mimalloc_sys::mi_heap_set_debug_fill_preserve(self.ptr.as_ptr(), preserve) }
+    }
+
+    /// Transfer this heap's accumulated statistics to its subprocess and
+    /// clear the transferred counters. Workers can first call
+    /// [`ThreadHeap::merge_stats_to_parent`] to include thread-local counters.
+    pub fn merge_stats_to_subproc(&self) {
+        // SAFETY: The handle stays live through the native atomic merge.
+        unsafe { rustfs_mimalloc_sys::mi_heap_stats_merge_to_subproc(self.as_ptr()) }
     }
 
     /// Allocation statistics for this heap as JSON. Returns empty string on failure.
@@ -1021,6 +1079,12 @@ unsafe impl Send for ArenaId {}
 unsafe impl Sync for ArenaId {}
 
 impl ArenaId {
+    /// Return the borrowed native arena identifier for use with the sys API.
+    /// This does not transfer ownership or extend the arena's lifetime.
+    pub fn as_raw(self) -> rustfs_mimalloc_sys::mi_arena_id_t {
+        self.0
+    }
+
     /// Whether an address falls in this arena or one of its subarenas.
     ///
     /// This does not read `ptr`, and null returns false. Membership does not
@@ -1877,6 +1941,82 @@ mod tests {
     }
 
     #[test]
+    fn layout_allocations_preserve_zeroing_alignment_and_remote_free() {
+        let heap = Heap::new().unwrap();
+        for (size, align) in [
+            (1, 16),
+            (73, 8),
+            (MI_SMALL_SIZE_MAX, 16),
+            (MI_SMALL_SIZE_MAX + 1, 16),
+            (73, 4096),
+            (65536, 4096),
+        ] {
+            let layout = Layout::from_size_align(size, align).unwrap();
+            let plain = heap.alloc(layout);
+            let zero = heap.alloc_zeroed(layout);
+            assert!(!plain.is_null() && !zero.is_null());
+            assert_eq!(plain.addr() % align, 0);
+            assert_eq!(zero.addr() % align, 0);
+            // SAFETY: Both allocations are live and exclusively owned.
+            unsafe {
+                assert!(heap.contains(plain) && heap.contains(zero));
+                assert!(
+                    core::slice::from_raw_parts(zero, size)
+                        .iter()
+                        .all(|&b| b == 0)
+                );
+                heap.dealloc(zero, layout);
+                plain.write_bytes(0x5a, size);
+            }
+            let address = plain.expose_provenance();
+            let heap = &heap;
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    let ptr = core::ptr::with_exposed_provenance_mut(address);
+                    // SAFETY: Ownership transferred to this worker. The heap
+                    // outlives the scope and the original layout is unchanged.
+                    unsafe {
+                        assert!(
+                            core::slice::from_raw_parts(ptr, size)
+                                .iter()
+                                .all(|&b| b == 0x5a)
+                        );
+                        heap.dealloc(ptr, layout);
+                    }
+                });
+            });
+        }
+    }
+
+    #[test]
+    fn stats_snapshots_survive_concurrent_worker_merges() {
+        let heap = Heap::new().unwrap();
+        let layout = Layout::from_size_align(4096, 16).unwrap();
+        let mut buffer = vec![0; 256 * 1024];
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let local = heap.thread_local().unwrap();
+                    for _ in 0..256 {
+                        let ptr = heap.alloc(layout);
+                        assert!(!ptr.is_null());
+                        local.merge_stats_to_parent();
+                        // SAFETY: Matching heap, live allocation and original layout.
+                        unsafe { heap.dealloc(ptr, layout) };
+                    }
+                });
+            }
+            for _ in 0..16 {
+                let json = heap.stats_json_into(&mut buffer).unwrap().to_str().unwrap();
+                assert!(json.trim().starts_with('{') && json.trim().ends_with('}'));
+                assert!(json.contains("\"stat_version\""));
+                heap.merge_stats_to_subproc();
+            }
+        });
+        assert!(heap.stats_json_into(&mut buffer).is_some());
+    }
+
+    #[test]
     fn heap_aligned_alloc() {
         let heap = Heap::new().unwrap();
         unsafe {
@@ -1946,6 +2086,8 @@ mod tests {
         let first = reserve_os_memory(size, false, false, true).unwrap();
         let second = reserve_os_memory(size, false, false, true).unwrap();
         let (start, reserved) = first.area();
+        assert!(!first.as_raw().is_null());
+        assert_ne!(first.as_raw(), second.as_raw());
         assert!(!start.is_null());
         assert!(reserved >= size);
         assert_eq!(start as usize % arena_min_alignment(), 0);

@@ -3,7 +3,7 @@
 ## Project
 
 rustfs-mimalloc: high-performance mimalloc V3 bindings for Rust, pinned to
-dev3 commit `dc306530`, numeric version 30703.
+dev3 commit `9284bdd5`, numeric version 30703.
 The sys build exports a generated public include tree with a guarded QSBR
 header correction shared by ABI checks. The no_profile build also generates a
 guarded sampler correction for upstream MI_PROFILE=0 activation. Keep upstream

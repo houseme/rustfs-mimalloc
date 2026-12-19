@@ -10,7 +10,7 @@ High-performance [mimalloc](https://github.com/microsoft/mimalloc) V3 global all
 
 ## Overview
 
-`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.3 development snapshot, commit `dc306530`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
+`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.3 development snapshot, commit `9284bdd5`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
 
 Release notes for all three crates are maintained in [CHANGELOG.md](CHANGELOG.md).
 
@@ -60,7 +60,7 @@ the profiling crate. See the companion README for usage and migration.
 
 | Feature | Default | Description |
 |---------|:-------:|-------------|
-| `secure` | | Metadata guard pages, checked frees and encoded/randomized free lists (MI_SECURE=4) |
+| `secure` | | Metadata guards, checked frees, randomized free lists and delayed reuse (MI_SECURE=4) |
 | `secure_basic` | | Metadata guards and encoded free lists (MI_SECURE=1) |
 | `secure_checked` | | Basic protections plus checked frees and stronger free-list encoding (MI_SECURE=2) |
 | `debug` | | mimalloc debug checks |
@@ -130,7 +130,7 @@ println!("Peak RSS: {} bytes", info.peak_rss);
 // Process memory info (text)
 let text = MiMalloc::process_info_print();
 
-// Reset stats
+// Merge this thread's main-heap statistics into the subprocess
 MiMalloc::stats_reset();
 ```
 
@@ -180,7 +180,7 @@ for small allocations with a larger alignment.
 
 ### Upstream APIs and migration
 
-The submodule pins dev3 commit `dc306530`, a v3.7.3 development snapshot after
+The submodule pins dev3 commit `9284bdd5`, a v3.7.3 development snapshot after
 official release v3.7.2. Its numeric C version is **30703**. The pin
 includes thread-heap teardown fixes, collection from threads without a heap
 context, and more consistent heap statistics during teardown and merging.
@@ -206,15 +206,22 @@ offset-aligned variants and the thread-heap parent lookup.
 best-effort in-place growth. Reallocate through the original heap. The sys
 crate also exposes page-accounting callbacks and controls for remapping and
 adjacent OS extension.
-[Pinned source](https://github.com/microsoft/mimalloc/commit/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79)
+[Pinned source](https://github.com/microsoft/mimalloc/commit/9284bdd5aeeb0182a9e734892ae14031fd7297d7)
 
 Use `MiMalloc::malloc_with_usable_size`, `zalloc_with_usable_size` or
 `realloc_aligned_with_usable_size` when a buffer needs its usable capacity
 after allocation. `MiMalloc::allocated_size` reports the full internal
 block size for diagnostics. Use the reported usable size to bound writes.
 
-The November 20 API audit verifies all public exports, option IDs and exposed
-layouts. Existing `mi_option_allow_thp` supports 0 (disable), 1 (allow) and 2
+The 0.8.2 source includes the official Rust sys binding targets from both
+main3 and the pinned dev3 tree. Use `cargo xtask check-api` for the native
+symbol inventory and `cargo xtask check-abi` for signatures and layouts.
+The raw profiler's `user_data` array now declares the maximum payload size.
+Rebuild consumers and use `mi_profiler_sample_data_t::payload` to access
+only the bytes supplied with each callback. Never delete or destroy a heap
+inside a profiler callback. See the [upstream review](UPSTREAM_REVIEW.md).
+
+Existing `mi_option_allow_thp` supports 0 (disable), 1 (allow) and 2
 (also avoid splitting during purge). Linux defaults to 2 and Android to 0.
 An explicit minimum purge size takes precedence. Native pprof attachment is
 unsafe and requires callback quiescence before Drop. Each subprocess has its
@@ -400,12 +407,12 @@ profiler. The integration test checks caller/worker dedicated heaps and nested
 `on_alloc` suppression after that lazy activation. This does not establish
 complete multi-thread profiling coverage. Custom profilers must remain alive
 until sampling is stopped, the profiler is detached, all sampled allocations
-are freed, and callbacks have finished. There is deliberately no safe RAII
-profiler wrapper yet.
+are freed, and callbacks have finished. The owned `pprof::PprofProfiler`
+wrapper requires unsafe attachment and callback quiescence before drop.
 
-Backtraces are configured for macOS, GNU Linux and Windows. musl builds keep
-profiling APIs but do not automatically link an external unwinder; their stack
-traces may be empty. FreeBSD/DragonFly require `libexecinfo` and `libutil`.
+Backtraces are configured for macOS, GNU Linux and Windows. Native pprof
+on Linux musl uses the compiler unwinder. FreeBSD/DragonFly require
+`libexecinfo` and `libutil`.
 
 ### Diagnostic Callbacks
 
@@ -428,22 +435,33 @@ V3's `mi_thread_set_in_threadpool()` API.
 
 ### Heap Management
 
+In the 0.8.2 source, `Heap::alloc` and `Heap::alloc_zeroed` accept a
+`Layout` and return a raw pointer. Pair successful calls with
+`Heap::dealloc` using the exact original layout.
+
 ```rust
 use rustfs_mimalloc::heap::Heap;
+use std::alloc::Layout;
 
 // Create a custom heap
 let heap = Heap::new().expect("failed to create heap");
 
-// Allocate from it
+let layout = Layout::from_size_align(128, 64).unwrap();
+let ptr = heap.alloc(layout);
+assert!(!ptr.is_null());
+// SAFETY: The block is live and the size and alignment match.
 unsafe {
-    let ptr = heap.malloc(128);
     core::ptr::write_bytes(ptr, 0xAB, 128);
-    rustfs_mimalloc_sys::mi_free(ptr as *mut core::ffi::c_void);
+    heap.dealloc(ptr, layout);
 }
 
 // Delete heap (moves live blocks to main heap)
 heap.delete();
 ```
+
+Use `ThreadHeap::merge_stats_to_parent` on each worker, then
+`Heap::merge_stats_to_subproc` to transfer the heap counters. Collecting
+an unused heap no longer creates a thread-local context for it.
 
 ### Arena Management
 
@@ -462,7 +480,7 @@ let heap = heap::Heap::new_in_arena(arena).expect("failed to create heap");
 
 | Aspect | `rustfs-mimalloc` | `mimalloc` crate |
 |--------|-------------------|-------------------|
-| mimalloc version | V3 only (v3.7.3 development, `dc306530`) | V2/V3 (configurable) |
+| mimalloc version | V3 only (v3.7.3 development, `9284bdd5`) | V2/V3 (configurable) |
 | Alignment | Layout-aware native dispatch | Conditional |
 | TLS model | Configurable | Forced `initial-exec` |
 | Stats API | JSON + text + struct | JSON only |

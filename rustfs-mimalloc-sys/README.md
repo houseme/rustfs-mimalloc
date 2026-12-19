@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/rustfs-mimalloc-sys/badge.svg)](https://docs.rs/rustfs-mimalloc-sys)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE)
 
-Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `dc306530` (C version 30703).
+Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `9284bdd5` (C version 30703).
 
 For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/rustfs-mimalloc).
 
@@ -27,7 +27,7 @@ unsafe {
 
 | Feature | Description |
 |---------|-------------|
-| `secure` | Metadata guard pages, checked frees and encoded/randomized free lists (MI_SECURE=4) |
+| `secure` | Metadata guards, checked frees, randomized free lists and delayed reuse (MI_SECURE=4) |
 | `secure_basic` | Metadata guards and encoded free lists (MI_SECURE=1) |
 | `secure_checked` | Basic protections plus checked frees and stronger free-list encoding (MI_SECURE=2) |
 | `debug` | mimalloc debug checks |
@@ -77,6 +77,20 @@ detach. Existing allocation and thread-heap APIs use this backend directly.
 ## What's Included
 
 This crate vendors the mimalloc V3 C source and compiles it via the `cc` crate. No system mimalloc installation required.
+
+The 0.8.2 source covers all native link targets declared by the
+[official Rust bindings](https://github.com/microsoft/mimalloc/tree/9284bdd5aeeb0182a9e734892ae14031fd7297d7/contrib/rust).
+The native implementation omits `mi_realpath` and `mi_heap_realpath` on
+WASI. Explicit process and thread teardown is reserved for embedding runtimes
+that can stop all affected allocation and callback activity. In particular,
+`mi_reallocf` and `mi_heap_reallocf` consume the old allocation even on
+failure. Use the ordinary realloc family when the original must survive.
+
+The newly implemented legacy symbol `mi_stats_merge` delegates to
+`mi_stats_reset`. Both merge main-heap statistics into the subprocess.
+For explicit control use `mi_theap_stats_merge_to_heap` and
+`mi_heap_stats_merge_to_subproc`. The arena diagnostics temporarily pause
+purging and can report inconsistent state during concurrent allocation.
 
 - Static mimalloc linking; platform system libraries are linked as needed
 - Platform-specific flags handled automatically (Windows libs, musl compat, TLS model)
@@ -175,7 +189,15 @@ control OS growth and remapping. `mi_{malloc,zalloc}_reserve` and the associated
 heap functions reserve address space for best-effort growth. Reallocate from
 the original heap.
 
-Use `mi_profiler_t::default()` when rebuilding hook tables for 0.8.1.
+In 0.8.2, `mi_profiler_sample_data_t::user_data` has a 1024-byte maximum
+declaration. The actual record can be much shorter. Rebuild raw consumers,
+use `mi_profiler_sample_data_t::payload(data)` on the callback pointer, and
+only read bytes initialized by the allocation hook. A missing free hook
+means the allocation hook receives a null data pointer. Never form a
+reference to the full record or array from a callback pointer. Heap deletion
+waits for sampled frees. Profiler callbacks must not delete or destroy heaps.
+
+Use `mi_profiler_t::default()` when rebuilding hook tables from 0.8.1 onward.
 Replace `on_realloc_inplace` with the zeroed `reserved1` field and use
 `on_page` in place of `reserved2`. The upstream version field stays at 2.
 `on_page` receives reserve, acquire and release events, including when

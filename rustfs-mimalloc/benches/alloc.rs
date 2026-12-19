@@ -225,6 +225,17 @@ fn bench_heap_lookup(c: &mut Criterion) {
     let mut group = c.benchmark_group("heap_lookup");
     for size in [64, 4096] {
         let heap = rustfs_mimalloc::heap::Heap::new().unwrap();
+        let layout = Layout::from_size_align(size, 8).unwrap();
+        group.bench_function(BenchmarkId::new("heap_layout", size), |b| {
+            b.iter(|| {
+                let ptr = heap.alloc(layout);
+                assert!(!ptr.is_null());
+                std::hint::black_box(ptr);
+                // SAFETY: Free the live block exactly once. Use the same
+                // native free as the controls to isolate allocation dispatch.
+                unsafe { rustfs_mimalloc_sys::mi_free(ptr.cast()) };
+            });
+        });
         group.bench_function(BenchmarkId::new("heap_aligned", size), |b| {
             b.iter(|| unsafe {
                 let ptr = heap.malloc_aligned(size, 8);

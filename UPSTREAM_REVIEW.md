@@ -1,25 +1,113 @@
-# 0.8.2 upstream and profiling review
+# 0.8.2 upstream, allocator and profiling review
 
-The pinned Microsoft mimalloc `dev3` commit still matches the upstream
-branch tip at `dc306530`. It includes the delayed arena purge ordering fix.
-The official `main3` Rust bindings remain at `a959ed11` (v3.7.2), and GitHub
-lists no PRs merged after the December 17 review. The heap page callbacks
-from #1531 are already available in the Rust bindings. PR #1548 was closed
-without a merge, and its guarded size parsing behavior is already in the
-native pin. The official Rust API comparison and the pinned C header audit
-found no newly exposed API to synchronize.
-[Pinned commit](https://github.com/microsoft/mimalloc/commit/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79) ·
-[Official Rust source](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust) ·
-[#1530](https://github.com/microsoft/mimalloc/pull/1530) ·
-[#1531](https://github.com/microsoft/mimalloc/pull/1531) ·
-[#1548](https://github.com/microsoft/mimalloc/pull/1548)
+## Revision and merged work
 
-The pprof encoder now borrows the frames it indexes for the duration of
-the build, removing an atomic increment and decrement per unique frame
-and storing only the location ID in each cache value. To quantify the
-impact, measure encoding time and peak memory on profiles with repeated
-and mostly unique stacks. Time stack capture separately so its cost does
-not mask encoding changes. End-to-end performance remains unmeasured.
+The review starts at [b12753a](https://github.com/houseme/rustfs-mimalloc/commit/b12753ac3db20c2d18e5a89a0411413d3fcd1785).
+The three crates retain version 0.8.2, Rust 2024, stable validation and no
+declared MSRV. The shared changelog has a single 0.8.2 section. The dependency
+examples on crates.io remain on 0.8.1 pending publication.
+
+The [native update](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...9284bdd5aeeb0182a9e734892ae14031fd7297d7)
+includes 35 direct dev3 commits across 45 files, with no intervening merge.
+The native version remains 30703, the statistics schema remains 7 and
+the profiler table version remains 2. The [main3 Rust implementation](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust)
+still tracks v3.7.2. The [dev3 Rust tree](https://github.com/microsoft/mimalloc/tree/9284bdd5aeeb0182a9e734892ae14031fd7297d7/contrib/rust)
+is unchanged since the previous pin. The public profiling header did change.
+
+GitHub's merge history since November 30, 2026 includes the following PRs.
+All four merge commits were already ancestors of the previous pin.
+
+| PR | Base | Effect |
+| --- | --- | --- |
+| [#1530](https://github.com/microsoft/mimalloc/pull/1530) | main3 | Release v3.7.2 |
+| [#1535](https://github.com/microsoft/mimalloc/pull/1535) | dev3 | Address build warnings seen during CPython integration |
+| [#1536](https://github.com/microsoft/mimalloc/pull/1536) | dev3 | Repair the CPython WASI build |
+| [#1531](https://github.com/microsoft/mimalloc/pull/1531) | dev3 | Add heap page accounting and veto callbacks, already bound here |
+
+[#1548](https://github.com/microsoft/mimalloc/pull/1548) closed without a merge.
+The previous pin already included guarded size suffix handling.
+
+## Findings and changes
+
+1. **Major · profiler layout on upgrade.** At
+   [the previous declaration](https://github.com/houseme/rustfs-mimalloc/blob/b12753ac3db20c2d18e5a89a0411413d3fcd1785/rustfs-mimalloc-sys/src/lib.rs#L296-L299),
+   the placeholder array had one pointer. With the [new header](https://github.com/microsoft/mimalloc/commit/5ec4bab0b81f81d7f91355de5f64c97e5d5e06f2),
+   the compiler probe reported a 16-byte Rust projection against a 1032-byte
+   C declaration on arm64. The binding now computes the maximum slot count
+   at target pointer width. Actual callback records contain a size prefix
+   and only the rounded, capped payload. Use `mi_profiler_sample_data_t::payload`
+   on the raw pointer. It does not borrow an entire maximum-sized object.
+   Test cases exercise 0, 9, 1024 and 1025 requested bytes across allocation
+   and free, including a build with sampling disabled.
+2. **Major · usable allocation capacity.** The old
+   [MiMallocExcess path](https://github.com/houseme/rustfs-mimalloc/blob/b12753ac3db20c2d18e5a89a0411413d3fcd1785/rustfs-mimalloc/src/allocator.rs#L211-L245)
+   trusts the native usable-size output. A sampled allocation can begin after
+   the native block start. The [native correction](https://github.com/microsoft/mimalloc/commit/a09d63ae60051f36654ce225d8acfc3177ca29f2)
+   computes the accessible extent for interior pointers. A serial Rust
+   integration test now observes actual samples and checks both `mi_umalloc`
+   and `mi_uzalloc` against `mi_usable_size`.
+3. **Major · lifetime and concurrency.** [Sampled frees](https://github.com/microsoft/mimalloc/commit/3181d72e3ea727525cdbf5eee3a099faeed2e96a)
+   now synchronize with heap deletion. Never drop or destroy an owning
+   heap from a profiler callback. Detachment still requires independent
+   callback quiescence. [Subprocess destruction](https://github.com/microsoft/mimalloc/commit/9f9e74df950e69fdcd4d7739c3c36a90d375066a)
+   releases its main heap pages as well. The old binding comment incorrectly
+   suggested that these blocks survived. Ordinary `mi_heap_delete` retains
+   its distinct live-block migration contract. [Heap visitation](https://github.com/microsoft/mimalloc/commit/6428db52e2ccb5f888609b0937b39ad61f5fe39f)
+   also checks page identity across callback-driven reuse.
+4. **Minor · diagnostics and compatibility.** The [restored implementation](https://github.com/microsoft/mimalloc/commit/acb0711879f2244b48b1cb1d016943ad8df34639)
+   of the deprecated `mi_stats_merge` delegates to `mi_stats_reset`. Both
+   transfer counters into the subprocess. [Native snapshots](https://github.com/microsoft/mimalloc/commit/496d07cedcfde3b324e8a0637dad627794af8a71)
+   use atomic reads while workers merge statistics. Per-counter consistency
+   does not provide a single global snapshot instant.
+
+## API coverage
+
+The public C header diff introduces no new function name or option ID.
+This refresh fills 36 raw binding gaps including the newly linkable
+`mi_stats_merge`. The inventory resolves `#[link_name]` so sized reallocations
+are compared by native symbol. It covers all 186 main3 targets and all 201
+dev3 targets, including the experimental profiling module. The two realpath
+bindings follow the native WASI exclusion. The 25 reviewed C-only exclusions
+are listed in [the inventory](xtask/unbound-exports.txt).
+
+`Heap::alloc`, `Heap::alloc_zeroed` and unsafe `Heap::dealloc` accept a
+`Layout`. The standard allocator adapter shares their allocation dispatch
+and retains general free for fitting layouts. Existing fallible heap
+constructors and the arena reservation API remain intact. `ArenaId::as_raw`
+supports native interoperation. `Heap::merge_stats_to_subproc` complements
+the worker's `ThreadHeap::merge_stats_to_parent`. Raw hooks, external memory
+management and explicit runtime shutdown stay in the sys crate.
+
+## Performance and follow-up measurements
+
+- **Heap selection.** [Collection on a new worker](https://github.com/microsoft/mimalloc/commit/0a9c2d5a358d6994c23a994db21203c59468d91c)
+  no longer creates a thread heap just to collect it. For frequently reused
+  heaps compare explicit layout allocation with a cached worker context.
+  The new `heap_lookup/heap_layout` case uses the same free as the aligned
+  control. On local macOS arm64, the 64-byte and 4096-byte control times
+  drifted by 12.4% and 12.6% respectively. Longer runs also exceeded the
+  5% repeatability limit. No throughput gain is inferred.
+- **Reuse policy.** The [first free-list extension](https://github.com/microsoft/mimalloc/commit/25f2c9115031f15381d70cf5b6a1f1e18288e3ba)
+  changes cache placement. [Delayed reuse and hold-back](https://github.com/microsoft/mimalloc/commit/fdc988c7fc81119b23fec35dbd31ea573eafb309)
+  now default to secure level 4. Retest remote-free p99, RSS and 8/16-byte
+  excess-capacity resizes on isolated hardware before drawing conclusions
+  from previous-pin measurements.
+- **Profiling.** Reuse the caller's statistics buffers for frequent polling.
+  Measure allocation latency during snapshots separately from report cost,
+  including sampled frees during heap shutdown. Keep drop counters and
+  report backlog alongside timings. Arena dumps temporarily pause purging
+  and belong outside latency-sensitive workloads.
+
+## Verification
+
+The local C ABI projection checks 229 functions, 10 callbacks and three
+layouts, with ten matching and mutation controls. Clang also compiled the
+projection for i686 Linux musl, x86-64 and arm64 GNU Linux, and x86-64
+Windows GNU. These are compile checks. Local runtime coverage includes
+the Rust workspace, isolated allocator providers, native upstream tests
+and UBSan on macOS arm64. Runtime teardown, large OS reservations and
+external memory hooks receive link coverage without invoking those
+process-wide operations in the allocation tests.
 
 ---
 
