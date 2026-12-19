@@ -8,6 +8,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is the shared changelog for `rustfs-mimalloc-sys`, `rustfs-mimalloc`,
 and `rustfs-mimalloc-profiling`, which share one release version.
 
+## [0.8.2]
+
+### Changed
+
+- Use the existing input borrow to keep frames alive during pprof encoding,
+  avoiding one atomic reference-count increment and decrement per unique frame.
+
 ## [0.8.1] - 2026-12-08
 
 ### Breaking changes

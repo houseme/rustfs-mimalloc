@@ -1,3 +1,28 @@
+# 0.8.2 upstream and profiling review
+
+The pinned Microsoft mimalloc `dev3` commit still matches the upstream
+branch tip at `dc306530`. It includes the delayed arena purge ordering fix.
+The official `main3` Rust bindings remain at `a959ed11` (v3.7.2), and GitHub
+lists no PRs merged after the December 17 review. The heap page callbacks
+from #1531 are already available in the Rust bindings. PR #1548 was closed
+without a merge, and its guarded size parsing behavior is already in the
+native pin. The official Rust API comparison and the pinned C header audit
+found no newly exposed API to synchronize.
+[Pinned commit](https://github.com/microsoft/mimalloc/commit/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79) ·
+[Official Rust source](https://github.com/microsoft/mimalloc/tree/a959ed113802407dfc01bc6a53a5a60fc6ec6f54/contrib/rust) ·
+[#1530](https://github.com/microsoft/mimalloc/pull/1530) ·
+[#1531](https://github.com/microsoft/mimalloc/pull/1531) ·
+[#1548](https://github.com/microsoft/mimalloc/pull/1548)
+
+The pprof encoder now borrows the frames it indexes for the duration of
+the build, removing an atomic increment and decrement per unique frame
+and storing only the location ID in each cache value. To quantify the
+impact, measure encoding time and peak memory on profiles with repeated
+and mostly unique stacks. Time stack capture separately so its cost does
+not mask encoding changes. End-to-end performance remains unmeasured.
+
+---
+
 # 0.8.1 delayed arena purge review — 2026-12-17
 
 `git pull --ff-only` confirmed project base `f929851`. The dev3 pin

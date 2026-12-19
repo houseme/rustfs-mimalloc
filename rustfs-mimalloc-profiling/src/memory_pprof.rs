@@ -93,8 +93,8 @@ struct PprofMemoryBuilder<'a> {
     strings: HashMap<&'a str, i64>,
     functions: HashMap<(i64, i64, i64), u64>,
     locations: HashMap<LocationKey, u64>,
-    // Keep an owning reference so identity-cache addresses cannot be reused.
-    frames: HashMap<usize, (Arc<MemoryFrame>, u64)>,
+    // Borrowed input frames stay live for the builder's lifetime.
+    frames: HashMap<usize, u64>,
     // Sorted independently from the pprof mappings, whose first entry is the main binary.
     mapping_ranges: Vec<(u64, u64, usize)>,
     overlapping_mappings: bool,
@@ -242,7 +242,7 @@ impl<'a> PprofMemoryBuilder<'a> {
 
     fn add_frame(&mut self, frame: &'a Arc<MemoryFrame>) -> u64 {
         let identity = Arc::as_ptr(frame) as usize;
-        if let Some((_, location_id)) = self.frames.get(&identity) {
+        if let Some(location_id) = self.frames.get(&identity) {
             return *location_id;
         }
         let mapping_id = self.mapping_index(frame.address).map_or(0, |index| {
@@ -322,8 +322,7 @@ impl<'a> PprofMemoryBuilder<'a> {
             });
             id
         });
-        self.frames
-            .insert(identity, (Arc::clone(frame), location_id));
+        self.frames.insert(identity, location_id);
         location_id
     }
 
