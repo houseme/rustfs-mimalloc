@@ -120,6 +120,16 @@ still count as drops. Removals keep their blocking lock so a tracked free
 cannot disappear. A report skips the global shard scan when there are no
 reserved slots. Concurrent handoffs remain available to the next drain.
 
+Resolved frames stay on the reporting thread and use `Rc` within one report.
+The cross-thread registry still owns TLS rings through `Arc`. During pprof
+encoding the generated `Profile` codec writes repeated samples into a single
+output buffer. Each stack reuses the previous sample's location IDs, values
+and label storage. The final sample is encoded with the metadata tables, so
+a single-stack report can allocate its output at the exact encoded size.
+Location keys own the inline line lists until deduplication finishes, then
+transfer them to their corresponding location IDs. No report-local frame
+or scratch buffer survives the call.
+
 Instruction addresses, source metadata and interval/live snapshot semantics
 remain unchanged. The pprof sample label `__delta__="false"` identifies interval
 samples for compatible consumers without depending on an uploader. Profiler

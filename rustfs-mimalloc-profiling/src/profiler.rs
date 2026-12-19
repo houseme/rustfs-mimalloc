@@ -18,6 +18,7 @@ use std::{
     cell::Cell,
     collections::{HashMap, VecDeque},
     hash::{Hash, Hasher},
+    rc::Rc,
     sync::{
         Arc, LazyLock, Mutex, MutexGuard, TryLockError,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
@@ -1628,7 +1629,7 @@ fn build_memory_samples_with_resolver(
 
     // Stacks commonly share most instruction pointers. Resolve each address
     // once per report, without retaining stale symbols across dynamic unloads.
-    let mut frame_cache: HashMap<usize, Option<Arc<MemoryFrame>>> = HashMap::new();
+    let mut frame_cache: HashMap<usize, Option<Rc<MemoryFrame>>> = HashMap::new();
 
     aggregated
         .into_iter()
@@ -1636,7 +1637,7 @@ fn build_memory_samples_with_resolver(
             let frames = resolve_stack_with(stack, max_depth, |ip| {
                 frame_cache
                     .entry(ip)
-                    .or_insert_with(|| filter_profiler_frame(resolve(ip)).map(Arc::new))
+                    .or_insert_with(|| filter_profiler_frame(resolve(ip)).map(Rc::new))
                     .clone()
             });
             AllocationSample {
@@ -1655,8 +1656,8 @@ fn build_memory_samples_with_resolver(
 fn resolve_stack_with(
     stack: &StackKey,
     max_depth: usize,
-    mut resolve: impl FnMut(usize) -> Option<Arc<MemoryFrame>>,
-) -> Vec<Arc<MemoryFrame>> {
+    mut resolve: impl FnMut(usize) -> Option<Rc<MemoryFrame>>,
+) -> Vec<Rc<MemoryFrame>> {
     let mut frames = Vec::new();
     let mut remaining = max_depth;
     for ip in stack.iter() {
@@ -1674,7 +1675,7 @@ fn resolve_stack_with(
             let symbols: Vec<_> = frame.symbols.iter().take(remaining).cloned().collect();
             if !symbols.is_empty() {
                 remaining -= symbols.len();
-                frames.push(Arc::new(MemoryFrame {
+                frames.push(Rc::new(MemoryFrame {
                     address: frame.address,
                     symbols,
                 }));
@@ -1683,7 +1684,7 @@ fn resolve_stack_with(
     }
 
     if frames.is_empty() {
-        vec![Arc::new(MemoryFrame::named(SYNTHETIC_FRAME.to_string()))]
+        vec![Rc::new(MemoryFrame::named(SYNTHETIC_FRAME.to_string()))]
     } else {
         frames
     }
@@ -3566,7 +3567,7 @@ mod tests {
         });
         assert_eq!(resolutions, HashMap::from([(1, 1), (2, 1), (3, 1)]));
         assert_eq!(samples.len(), 2);
-        assert!(Arc::ptr_eq(&samples[0].frames[0], &samples[1].frames[0]));
+        assert!(Rc::ptr_eq(&samples[0].frames[0], &samples[1].frames[0]));
         assert_eq!(samples[0].frames[0].symbols.len(), 2);
         assert_eq!(samples[0].frames[0].symbols[0].name, "example::allocate");
     }
@@ -3581,7 +3582,7 @@ mod tests {
                 address: ip as u64,
                 symbols: Vec::new(),
             })
-            .map(Arc::new)
+            .map(Rc::new)
         });
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0].address, 7);
@@ -3618,7 +3619,7 @@ mod tests {
                     line: 0,
                 }],
             })
-            .map(Arc::new)
+            .map(Rc::new)
         });
 
         assert_eq!(resolved.len(), 1);
@@ -3650,7 +3651,7 @@ mod tests {
                 })
                 .collect(),
             })
-            .map(Arc::new)
+            .map(Rc::new)
         });
 
         assert_eq!(resolved.len(), 1);

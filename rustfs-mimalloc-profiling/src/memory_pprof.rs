@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    sync::Arc,
+    rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -21,7 +21,7 @@ pub(crate) struct MemoryMapping {
 #[derive(Debug, Clone)]
 pub struct AllocationSample {
     /// Physical frames in leaf-to-root order, shared across sampled stacks.
-    pub frames: Vec<Arc<MemoryFrame>>,
+    pub frames: Vec<Rc<MemoryFrame>>,
     pub alloc_objects: i64,
     pub alloc_space: i64,
     pub inuse_objects: i64,
@@ -34,7 +34,7 @@ impl AllocationSample {
         Self {
             frames: frames
                 .into_iter()
-                .map(|name| Arc::new(MemoryFrame::named(name)))
+                .map(|name| Rc::new(MemoryFrame::named(name)))
                 .collect(),
             alloc_objects,
             alloc_space,
@@ -105,24 +105,17 @@ struct PprofMemoryBuilder<'a> {
 
 impl<'a> PprofMemoryBuilder<'a> {
     fn new(period: i64, duration_nanos: i64, live_heap: bool) -> Self {
+        // Empty string, delta label, units, period type and sample types.
+        let initial_strings = if live_heap { 10 } else { 8 };
         let mut builder = Self {
             profile: Profile {
-                sample_type: vec![],
-                sample: vec![],
-                mapping: vec![],
-                location: vec![],
-                function: vec![],
-                string_table: vec![],
-                drop_frames: 0,
-                keep_frames: 0,
+                string_table: Vec::with_capacity(initial_strings),
                 time_nanos: now_nanos(),
                 duration_nanos,
-                period_type: None,
                 period,
-                comment: vec![],
-                default_sample_type: 0,
+                ..Profile::default()
             },
-            strings: HashMap::new(),
+            strings: HashMap::with_capacity(initial_strings),
             delta_label: Label::default(),
             functions: HashMap::new(),
             locations: HashMap::new(),
@@ -181,6 +174,9 @@ impl<'a> PprofMemoryBuilder<'a> {
     }
 
     fn add_mappings(&mut self, mappings: &'a [MemoryMapping]) {
+        self.profile.mapping.reserve(mappings.len());
+        self.mapping_ranges.reserve(mappings.len());
+        self.mapping_seen.reserve(mappings.len());
         for mapping in mappings {
             if mapping.memory_start >= mapping.memory_limit {
                 continue;
@@ -230,18 +226,15 @@ impl<'a> PprofMemoryBuilder<'a> {
     }
 
     fn add_string(&mut self, value: &'a str) -> i64 {
-        if let Some(id) = self.strings.get(value) {
-            return *id;
-        }
-
-        let id = self.profile.string_table.len() as i64;
-        self.strings.insert(value, id);
-        self.profile.string_table.push(value.to_owned());
-        id
+        *self.strings.entry(value).or_insert_with(|| {
+            let id = self.profile.string_table.len() as i64;
+            self.profile.string_table.push(value.to_owned());
+            id
+        })
     }
 
-    fn add_frame(&mut self, frame: &'a Arc<MemoryFrame>) -> u64 {
-        let identity = Arc::as_ptr(frame) as usize;
+    fn add_frame(&mut self, frame: &'a Rc<MemoryFrame>) -> u64 {
+        let identity = Rc::as_ptr(frame) as usize;
         if let Some(location_id) = self.frames.get(&identity) {
             return *location_id;
         }
@@ -317,7 +310,9 @@ impl<'a> PprofMemoryBuilder<'a> {
                 id,
                 mapping_id,
                 address: key.address,
-                line: key.lines.clone(),
+                // The lookup table owns these lines until the last frame
+                // has been interned. Move them to their final IDs below.
+                line: Vec::new(),
                 is_folded: false,
             });
             id
@@ -326,27 +321,62 @@ impl<'a> PprofMemoryBuilder<'a> {
         location_id
     }
 
-    fn add_sample(&mut self, sample: &'a AllocationSample) {
-        if sample.alloc_space <= 0 && (!self.live_heap || sample.inuse_space <= 0) {
-            return;
-        }
-
-        let location_id = sample
-            .frames
+    fn encode(mut self, samples: &'a [AllocationSample]) -> Vec<u8> {
+        let live_heap = self.live_heap;
+        let mut selected = samples
             .iter()
-            .map(|frame| self.add_frame(frame))
-            .collect();
+            .filter(|sample| sample.alloc_space > 0 || (live_heap && sample.inuse_space > 0));
+        let Some(mut sample) = selected.next() else {
+            return self.profile.encode_to_vec();
+        };
 
-        let mut value = Vec::with_capacity(if self.live_heap { 4 } else { 2 });
-        value.extend([sample.alloc_objects, sample.alloc_space]);
-        if self.live_heap {
-            value.extend([sample.inuse_objects, sample.inuse_space]);
+        // Repeated protobuf fields concatenate. Emit sample types once,
+        // reuse a single sample for every stack, then append the tables.
+        // Both halves use the generated Profile codec and preserve field order.
+        let mut chunk = Profile {
+            sample_type: std::mem::take(&mut self.profile.sample_type),
+            sample: vec![Sample {
+                location_id: Vec::with_capacity(sample.frames.len()),
+                value: Vec::with_capacity(if live_heap { 4 } else { 2 }),
+                label: vec![self.delta_label],
+            }],
+            ..Profile::default()
+        };
+        let mut output = Vec::new();
+        loop {
+            let row = &mut chunk.sample[0];
+            row.location_id.clear();
+            row.location_id
+                .extend(sample.frames.iter().map(|frame| self.add_frame(frame)));
+            row.value.clear();
+            row.value.extend([sample.alloc_objects, sample.alloc_space]);
+            if live_heap {
+                row.value.extend([sample.inuse_objects, sample.inuse_space]);
+            }
+            let Some(next) = selected.next() else {
+                break;
+            };
+            chunk.encode(&mut output).expect("Vec can grow");
+            chunk.sample_type.clear();
+            sample = next;
         }
-        self.profile.sample.push(Sample {
-            location_id,
-            value,
-            label: vec![self.delta_label],
-        });
+        // Keep the last row with the tables so a single-stack report can
+        // allocate its output exactly once.
+        self.profile.sample_type = chunk.sample_type;
+        self.profile.sample = chunk.sample;
+        let profile = self.finish();
+        if output.is_empty() {
+            return profile.encode_to_vec();
+        }
+        profile.encode(&mut output).expect("Vec can grow");
+        output
+    }
+
+    fn finish(mut self) -> Profile {
+        for (key, id) in self.locations {
+            self.profile.location[id as usize - 1].line = key.lines;
+        }
+        self.profile
     }
 }
 
@@ -381,11 +411,7 @@ pub(crate) fn encode_memory_profile_with_mappings(
     let mut builder = PprofMemoryBuilder::new(period, duration_nanos, live_heap);
     builder.add_mappings(mappings);
 
-    for sample in samples {
-        builder.add_sample(sample);
-    }
-
-    builder.profile.encode_to_vec()
+    builder.encode(samples)
 }
 
 fn now_nanos() -> i64 {
@@ -489,8 +515,88 @@ mod tests {
     }
 
     #[test]
+    fn encoding_preserves_sample_boundaries_and_canonical_field_order() {
+        let first = AllocationSample::new(vec!["root".into(), "leaf".into()], 3, 1024);
+        let skipped = AllocationSample::new(vec!["skipped".into()], 0, 0);
+        let mut live = AllocationSample::new(vec!["live".into()], 0, 0);
+        live.inuse_objects = 2;
+        live.inuse_space = 1 << 35;
+        let last = AllocationSample::new(vec!["leaf".into()], 1, 17);
+        let samples = [skipped.clone(), first, skipped, live, last];
+        for tracking in [false, true] {
+            let bytes = encode_memory_profile(&samples, 1024, 1, tracking);
+            let profile = Profile::decode(bytes.as_slice()).unwrap();
+            assert_eq!(profile.encode_to_vec(), bytes);
+            assert_eq!(profile.sample.len(), if tracking { 3 } else { 2 });
+            assert!(!profile.string_table.iter().any(|s| s == "skipped"));
+            assert_eq!(profile.sample[0].location_id, [1, 2]);
+            let last = profile.sample.last().unwrap();
+            assert_eq!(last.location_id, [2]);
+            assert_eq!(&last.value[..2], &[1, 17]);
+            if tracking {
+                assert_eq!(profile.sample[1].value, [0, 0, 2, 1 << 35]);
+                assert_eq!(last.value, [1, 17, 0, 0]);
+            }
+            for sample in &profile.sample {
+                assert_eq!(sample.label, profile.sample[0].label);
+                assert_eq!(sample.value.len(), profile.sample_type.len());
+            }
+        }
+    }
+
+    #[test]
+    fn many_shared_stacks_preserve_every_value_and_varying_depth() {
+        let template = AllocationSample::new((0..64).map(|n| format!("frame_{n}")).collect(), 1, 1);
+        let samples: Vec<_> = (0..4096)
+            .map(|i| {
+                let mut sample = template.clone();
+                sample.frames.truncate(i % 64 + 1);
+                sample.alloc_space = (i + 1) as i64;
+                sample.inuse_space = (4096 - i) as i64;
+                sample
+            })
+            .collect();
+        let bytes = encode_memory_profile(&samples, 1024, 99, true);
+        let profile = Profile::decode(bytes.as_slice()).unwrap();
+        assert_eq!(profile.location.len(), 64);
+        assert_eq!(profile.sample.len(), samples.len());
+        for (actual, expected) in profile.sample.iter().zip(&samples) {
+            assert_eq!(
+                actual.value,
+                [1, expected.alloc_space, 0, expected.inuse_space]
+            );
+            assert!(
+                actual
+                    .location_id
+                    .iter()
+                    .copied()
+                    .eq(1..=expected.frames.len() as u64)
+            );
+        }
+        assert_eq!(bytes, profile.encode_to_vec());
+    }
+
+    #[test]
+    fn same_address_with_distinct_inline_chains_keeps_both_locations() {
+        let mut first = MemoryFrame::named("root".into());
+        first.address = 0x1234;
+        let mut expanded = first.clone();
+        expanded
+            .symbols
+            .extend(MemoryFrame::named("caller".into()).symbols);
+        let mut sample = AllocationSample::new(Vec::new(), 1, 64);
+        sample.frames = vec![Rc::new(first.clone()), Rc::new(expanded), Rc::new(first)];
+        let bytes = encode_allocation_profile(&[sample], 1024, 0);
+        let profile = Profile::decode(bytes.as_slice()).unwrap();
+        assert_eq!(profile.location.len(), 2);
+        assert_eq!(profile.location[0].line.len(), 1);
+        assert_eq!(profile.location[1].line.len(), 2);
+        assert_eq!(profile.sample[0].location_id, [1, 2, 1]);
+    }
+
+    #[test]
     fn locations_preserve_addresses_inline_lines_and_distinct_source_functions() {
-        let frame = Arc::new(MemoryFrame {
+        let frame = Rc::new(MemoryFrame {
             address: 0x1234,
             symbols: vec![
                 MemorySymbol {
@@ -507,7 +613,7 @@ mod tests {
                 },
             ],
         });
-        let other = Arc::new(MemoryFrame {
+        let other = Rc::new(MemoryFrame {
             address: 0x5678,
             symbols: vec![MemorySymbol {
                 name: "allocate".into(),
@@ -516,12 +622,12 @@ mod tests {
                 line: 5,
             }],
         });
-        let same_function = Arc::new(MemoryFrame {
+        let same_function = Rc::new(MemoryFrame {
             address: 0x1240,
             symbols: vec![frame.symbols[0].clone()],
         });
         let mut sample = AllocationSample::new(Vec::new(), 1, 4096);
-        sample.frames = vec![Arc::clone(&frame), Arc::clone(&frame), other, same_function];
+        sample.frames = vec![Rc::clone(&frame), Rc::clone(&frame), other, same_function];
         let bytes = encode_allocation_profile(&[sample], 4096, 0);
         let profile = Profile::decode(bytes.as_slice()).unwrap();
         assert_eq!(profile.location.len(), 3);
@@ -558,8 +664,8 @@ mod tests {
 
     #[test]
     fn equivalent_distinct_frame_objects_share_a_location() {
-        let first = Arc::new(MemoryFrame::named("allocate".into()));
-        let second = Arc::new((*first).clone());
+        let first = Rc::new(MemoryFrame::named("allocate".into()));
+        let second = Rc::new((*first).clone());
         let mut sample = AllocationSample::new(Vec::new(), 1, 512);
         sample.frames = vec![first, second];
         let profile =
@@ -586,7 +692,7 @@ mod tests {
                 build_id: String::new(),
             },
         ];
-        let inline = Arc::new(MemoryFrame {
+        let inline = Rc::new(MemoryFrame {
             address: 0x8010,
             symbols: vec![
                 MemorySymbol {
@@ -607,11 +713,11 @@ mod tests {
         sample.frames.extend([
             inline.clone(),
             inline,
-            Arc::new(MemoryFrame {
+            Rc::new(MemoryFrame {
                 address: 0x1000,
                 symbols: Vec::new(),
             }),
-            Arc::new(MemoryFrame {
+            Rc::new(MemoryFrame {
                 address: 0x2000,
                 symbols: Vec::new(),
             }),
@@ -670,7 +776,7 @@ mod tests {
         }];
         let mut sample = AllocationSample::new(Vec::new(), 1, 512);
         sample.frames = vec![
-            Arc::new(MemoryFrame {
+            Rc::new(MemoryFrame {
                 address: 0x1010,
                 symbols: vec![MemorySymbol {
                     name: "allocate".into(),
@@ -679,7 +785,7 @@ mod tests {
                     line: 17,
                 }],
             }),
-            Arc::new(MemoryFrame {
+            Rc::new(MemoryFrame {
                 address: 0x1020,
                 symbols: Vec::new(),
             }),
@@ -700,7 +806,7 @@ mod tests {
         .into_iter()
         .enumerate()
         .map(|(index, raw)| {
-            Arc::new(MemoryFrame {
+            Rc::new(MemoryFrame {
                 address: 0x1000 + index as u64,
                 symbols: vec![MemorySymbol {
                     name: "demo::run".into(),
@@ -728,7 +834,7 @@ mod tests {
     #[test]
     fn unresolved_addresses_do_not_create_fake_functions_or_lines() {
         let mut sample = AllocationSample::new(Vec::new(), 1, 512);
-        sample.frames = vec![Arc::new(MemoryFrame {
+        sample.frames = vec![Rc::new(MemoryFrame {
             address: 0x1010,
             symbols: Vec::new(),
         })];
@@ -755,7 +861,7 @@ mod tests {
     fn encoded_strings_remain_owned_after_borrowed_inputs_are_dropped() {
         let bytes = {
             let mut sample = AllocationSample::new(Vec::new(), 1, 512);
-            sample.frames = vec![Arc::new(MemoryFrame {
+            sample.frames = vec![Rc::new(MemoryFrame {
                 address: 0x1010,
                 symbols: vec![MemorySymbol {
                     name: "demo::run".into(),

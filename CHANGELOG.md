@@ -21,6 +21,9 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
+- Reuse one sample buffer when encoding pprof reports and move interned
+  line lists into the output. Share resolved frames with non-atomic reference
+  counts within a single report.
 - Retry brief sample admission conflicts without parking allocator threads,
   and skip global recorder locks on empty drains.
 - Use the existing input borrow to keep frames alive during pprof encoding,
