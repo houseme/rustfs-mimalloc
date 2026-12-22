@@ -58,35 +58,23 @@ if [ -n "$input_dir" ]; then
     history_commit="replay-unknown"
 fi
 
-ensure_history_header() {
+check_history_header() {
     if [ -f "$history_path" ]; then
         if ! IFS= read -r existing_header < "$history_path" || [ "$existing_header" != "$history_header" ]; then
             echo "incompatible benchmark history schema: $history_path; use a new v4 history file" >&2
             exit 1
         fi
-        return
     fi
-
-    echo "$history_header" > "$history_path"
-}
-
-metric() {
-    awk -F= -v key="$2" '$1 == key { print $2; found = 1; exit } END { if (!found) exit 1 }' "$1"
 }
 
 overhead_percent() {
     awk -v baseline="$1" -v current="$2" 'BEGIN {
-        if (baseline <= 0) {
-            print "nan";
-        } else {
-            printf "%.2f", ((baseline - current) / baseline) * 100.0;
-        }
+        printf "%.2f", ((baseline - current) / baseline) * 100.0;
     }'
 }
 
 is_over_threshold() {
     awk -v value="$1" -v threshold="$2" 'BEGIN {
-        if (value == "nan") exit 1;
         exit !(value > threshold);
     }'
 }
@@ -129,9 +117,8 @@ record_drop_percent() {
 append_row() {
     local scenario="$1"
     local file="$2"
-    local baseline_mib_per_sec="$3"
-    local threshold="$4"
-    local status="$5"
+    local threshold="$3"
+    local status="$4"
     local overhead record_drop_pct quality_status key value
     local seen=" "
     local sample_interval="-"
@@ -203,6 +190,11 @@ append_row() {
             return 1
         fi
     done
+    if [[ ! "$mib_per_sec" =~ ^[0-9]+([.][0-9]+)?$ ]] ||
+        [[ "$scenario" == baseline && ! "$mib_per_sec" =~ [1-9] ]]; then
+        echo "invalid $scenario throughput in $file" >&2
+        return 1
+    fi
     record_drop_pct="-"
     quality_status="N/A"
     if [ "$scenario" != "baseline" ] && [ "$scenario" != "inactive" ]; then
@@ -224,6 +216,7 @@ append_row() {
     fi
 
     if [ "$scenario" = "baseline" ]; then
+        baseline_mib_per_sec="$mib_per_sec"
         overhead="0.00"
     else
         overhead="$(overhead_percent "$baseline_mib_per_sec" "$mib_per_sec")"
@@ -237,17 +230,11 @@ append_row() {
             status="WARN"
         fi
     fi
-    if [ "$overhead" = "nan" ]; then
-        status="INVALID_BASELINE"
-        if [ "$enforce_thresholds" = "1" ]; then
-            failures=$((failures + 1))
-        fi
-    fi
     if [ "$quality_status" != "PASS" ] && [ "$quality_status" != "N/A" ]; then
         if [[ "$scenario" == steady-* ]] && [ "$enforce_quality" = "1" ]; then
             status="FAIL_QUALITY"
             failures=$((failures + 1))
-        elif [ "$status" != "FAIL" ] && [ "$status" != "INVALID_BASELINE" ]; then
+        elif [ "$status" != "FAIL" ]; then
             status="QUALITY_WARN"
         fi
     fi
@@ -269,7 +256,7 @@ append_row() {
         "$allocation_latency_p99_ns" \
         "$record_drop_pct" \
         "$quality_status" \
-        "$status" >> "$report_path"
+        "$status" >> "$staging/report"
 
     printf '%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s\n' \
         "$history_timestamp" \
@@ -297,10 +284,10 @@ append_row() {
         "$allocation_latency_max_size" \
         "$report_interval" "$ring_capacity" "$report_drain_limit" "$reports" "$reported_samples" \
         "$periodic_reports" "$buffered_samples" "$dropped_live_samples" \
-        "$record_drop_pct" "$quality_status" "$report_max_elapsed_us" "$stack_capture" "$workers" >> "$history_path"
+        "$record_drop_pct" "$quality_status" "$report_max_elapsed_us" "$stack_capture" "$workers" >> "$staging/rows"
 }
 
-ensure_history_header
+check_history_header
 if [ -n "$input_dir" ]; then
     for scenario in baseline inactive active-1m active-512k active-4k live-1m live-512k live-4k steady-active-1m steady-live-1m; do
         if [ "$input_dir" != "$output_dir" ]; then
@@ -321,7 +308,9 @@ else
 fi
 
 failures=0
-baseline_mib_per_sec="$(metric "${output_dir}/baseline.env" mib_per_sec)"
+baseline_mib_per_sec=""
+staging="$(mktemp -d)"
+trap 'rm -rf "$staging"' EXIT
 
 {
     echo "# Mimalloc Benchmark Report"
@@ -352,18 +341,18 @@ baseline_mib_per_sec="$(metric "${output_dir}/baseline.env" mib_per_sec)"
     echo
     echo "| scenario | sample_interval_bytes | MiB/s | allocations/s | overhead_vs_baseline_% | recorded_samples | flushes | dropped_samples | report_elapsed_ms | encoded_pprof_bytes | pprof_encode_elapsed_us | allocation_latency_p50_ns | allocation_latency_p95_ns | allocation_latency_p99_ns | record_drop_% | quality | status |"
     echo "| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- | --- |"
-} > "$report_path"
+} > "$staging/report"
 
-append_row "baseline" "${output_dir}/baseline.env" "$baseline_mib_per_sec" "" "BASELINE"
-append_row "inactive" "${output_dir}/inactive.env" "$baseline_mib_per_sec" "$MIMALLOC_BENCH_INACTIVE_MAX_OVERHEAD_PCT" "PASS"
-append_row "active-1m" "${output_dir}/active-1m.env" "$baseline_mib_per_sec" "" "PRESSURE"
-append_row "active-512k" "${output_dir}/active-512k.env" "$baseline_mib_per_sec" "" "INFO"
-append_row "active-4k" "${output_dir}/active-4k.env" "$baseline_mib_per_sec" "" "DIAGNOSTIC"
-append_row "live-1m" "${output_dir}/live-1m.env" "$baseline_mib_per_sec" "" "DIAGNOSTIC"
-append_row "live-512k" "${output_dir}/live-512k.env" "$baseline_mib_per_sec" "" "DIAGNOSTIC"
-append_row "live-4k" "${output_dir}/live-4k.env" "$baseline_mib_per_sec" "" "DIAGNOSTIC"
-append_row "steady-active-1m" "${output_dir}/steady-active-1m.env" "$baseline_mib_per_sec" "$MIMALLOC_BENCH_ACTIVE_1M_MAX_OVERHEAD_PCT" "PASS"
-append_row "steady-live-1m" "${output_dir}/steady-live-1m.env" "$baseline_mib_per_sec" "" "DIAGNOSTIC"
+append_row "baseline" "${output_dir}/baseline.env" "" "BASELINE"
+append_row "inactive" "${output_dir}/inactive.env" "$MIMALLOC_BENCH_INACTIVE_MAX_OVERHEAD_PCT" "PASS"
+append_row "active-1m" "${output_dir}/active-1m.env" "" "PRESSURE"
+append_row "active-512k" "${output_dir}/active-512k.env" "" "INFO"
+append_row "active-4k" "${output_dir}/active-4k.env" "" "DIAGNOSTIC"
+append_row "live-1m" "${output_dir}/live-1m.env" "" "DIAGNOSTIC"
+append_row "live-512k" "${output_dir}/live-512k.env" "" "DIAGNOSTIC"
+append_row "live-4k" "${output_dir}/live-4k.env" "" "DIAGNOSTIC"
+append_row "steady-active-1m" "${output_dir}/steady-active-1m.env" "$MIMALLOC_BENCH_ACTIVE_1M_MAX_OVERHEAD_PCT" "PASS"
+append_row "steady-live-1m" "${output_dir}/steady-live-1m.env" "" "DIAGNOSTIC"
 
 {
     echo
@@ -391,8 +380,14 @@ append_row "steady-live-1m" "${output_dir}/steady-live-1m.env" "$baseline_mib_pe
     echo "Replay mode uses MIMALLOC_BENCH_INPUT_DIR and does not run workloads."
     echo "Steady report duration and encoded bytes are totals over all reports; pprof_encode_elapsed_us remains the last report's encoding time."
     echo "Legacy history files are preserved; their fixed-cadence percentiles are not directly comparable."
-} >> "$report_path"
+} >> "$staging/report"
 
+# Publish only complete runs, including runs that fail quality thresholds.
+if [[ ! -f "$history_path" ]]; then
+    echo "$history_header" > "$history_path"
+fi
+cat "$staging/rows" >> "$history_path"
+cat "$staging/report" > "$report_path"
 cat "$report_path"
 
 if [ "$failures" -gt 0 ]; then

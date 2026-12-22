@@ -47,13 +47,30 @@ for quality in UNKNOWN_OR_EMPTY PENDING LIVE_DROPS; do
 done
 awk -F, '$4 == "replay-unknown" && $5 == "steady-active-1m" { good=1 } END { exit !good }' "$history"
 
+report="$tmp/output/mimalloc-benchmark-report.md"
+cp "$history" "$tmp/good.csv"
+cp "$report" "$tmp/good.md"
 grep -v '^allocation_latency_samples=' "$tmp/inputs/baseline.env" > "$tmp/inputs/inactive.env"
 if run_report 2>"$tmp/missing.log"; then
     echo "missing required metric incorrectly accepted" >&2
     exit 1
 fi
 grep -q 'missing required metric allocation_latency_samples' "$tmp/missing.log"
+cmp "$tmp/good.csv" "$history"
+cmp "$tmp/good.md" "$report"
 fixture inactive 1000 0 0 3 0
+
+for invalid in 0 0.00 nan -1; do
+    sed "s/^mib_per_sec=.*/mib_per_sec=$invalid/" "$tmp/inputs/inactive.env" > "$tmp/inputs/baseline.env"
+    if run_report 2>"$tmp/invalid.log"; then
+        echo "invalid baseline throughput accepted" >&2
+        exit 1
+    fi
+    grep -q 'invalid baseline throughput' "$tmp/invalid.log"
+    cmp "$tmp/good.csv" "$history"
+    cmp "$tmp/good.md" "$report"
+done
+fixture baseline 1000 0 0 3 0
 
 fixture steady-active-1m 10 990 0 3 0
 if run_report; then
@@ -61,6 +78,7 @@ if run_report; then
     exit 1
 fi
 awk -F, '$19 == "FAIL_QUALITY" && $33 == "LOSSY" { good=1 } END { exit !good }' "$history"
+test "$(wc -l < "$history")" -eq 21
 
 fixture steady-active-1m 1000 0 0 unknown 0
 if run_report; then
