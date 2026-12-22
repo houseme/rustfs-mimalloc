@@ -18,7 +18,7 @@ rustfs-mimalloc = { path = "rustfs-mimalloc", version = "0.8.2" }
 rustfs-mimalloc-sys = { path = "rustfs-mimalloc-sys", version = "0.8.2" }
 
 backtrace = "0.3"
-cc = "1.14.0"
+cc = "1.15.0"
 criterion = "0.8.2"
 findshlibs = "0.10"
 libc = "0.2"

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export LC_ALL=C
 
 output_dir="${MIMALLOC_BENCH_OUTPUT_DIR:-target/mimalloc-benchmark}"
 report_path="${MIMALLOC_BENCH_REPORT:-${output_dir}/mimalloc-benchmark-report.md}"
@@ -73,11 +74,6 @@ metric() {
     awk -F= -v key="$2" '$1 == key { print $2; found = 1; exit } END { if (!found) exit 1 }' "$1"
 }
 
-metric_or_default() {
-    awk -F= -v key="$2" -v default_value="$3" \
-        '$1 == key { print $2; found = 1; exit } END { if (!found) print default_value }' "$1"
-}
-
 overhead_percent() {
     awk -v baseline="$1" -v current="$2" 'BEGIN {
         if (baseline <= 0) {
@@ -136,53 +132,77 @@ append_row() {
     local baseline_mib_per_sec="$3"
     local threshold="$4"
     local status="$5"
-    local sample_interval
-    local mib_per_sec
-    local allocations_per_sec
-    local overhead
-    local recorded_samples
-    local flushes
-    local dropped_samples
-    local report_elapsed_ms
-    local encoded_pprof_bytes
-    local pprof_encode_elapsed_us
-    local allocation_latency_p50_ns
-    local allocation_latency_p95_ns
-    local allocation_latency_p99_ns
-    local latency_sampling_policy
-    local allocation_latency_samples
-    local allocation_latency_min_size
-    local allocation_latency_max_size
-    local report_interval ring_capacity report_drain_limit reports reported_samples periodic_reports
-    local buffered_samples dropped_live_samples record_drop_pct quality_status report_max_elapsed_us stack_capture workers
+    local overhead record_drop_pct quality_status key value
+    local seen=" "
+    local sample_interval="-"
+    local mib_per_sec=""
+    local allocations_per_sec=""
+    local recorded_samples="-"
+    local flushes="-"
+    local dropped_samples="-"
+    local report_elapsed_ms="-"
+    local encoded_pprof_bytes="-"
+    local pprof_encode_elapsed_us="-"
+    local allocation_latency_p50_ns="-"
+    local allocation_latency_p95_ns="-"
+    local allocation_latency_p99_ns="-"
+    local latency_sampling_policy=""
+    local allocation_latency_samples=""
+    local allocation_latency_min_size=""
+    local allocation_latency_max_size=""
+    local report_interval="-"
+    local ring_capacity="-"
+    local report_drain_limit="-"
+    local reports="-"
+    local reported_samples="-"
+    local periodic_reports="-"
+    local buffered_samples="unknown"
+    local dropped_live_samples="-"
+    local report_max_elapsed_us="-"
+    local stack_capture="unknown"
+    local workers="1"
 
-    sample_interval="$(metric_or_default "$file" sample_interval_bytes "-")"
-    mib_per_sec="$(metric "$file" mib_per_sec)"
-    allocations_per_sec="$(metric "$file" allocations_per_sec)"
-    recorded_samples="$(metric_or_default "$file" recorded_samples "-")"
-    flushes="$(metric_or_default "$file" flushes "-")"
-    dropped_samples="$(metric_or_default "$file" dropped_samples "-")"
-    report_elapsed_ms="$(metric_or_default "$file" report_elapsed_ms "-")"
-    encoded_pprof_bytes="$(metric_or_default "$file" encoded_pprof_bytes "-")"
-    pprof_encode_elapsed_us="$(metric_or_default "$file" pprof_encode_elapsed_us "-")"
-    allocation_latency_p50_ns="$(metric_or_default "$file" allocation_latency_p50_ns "-")"
-    allocation_latency_p95_ns="$(metric_or_default "$file" allocation_latency_p95_ns "-")"
-    allocation_latency_p99_ns="$(metric_or_default "$file" allocation_latency_p99_ns "-")"
-    latency_sampling_policy="$(metric "$file" latency_sampling_policy)"
-    allocation_latency_samples="$(metric "$file" allocation_latency_samples)"
-    allocation_latency_min_size="$(metric "$file" allocation_latency_min_size)"
-    allocation_latency_max_size="$(metric "$file" allocation_latency_max_size)"
-    report_interval="$(metric_or_default "$file" report_interval_ms "-")"
-    ring_capacity="$(metric_or_default "$file" ring_capacity "-")"
-    report_drain_limit="$(metric_or_default "$file" report_drain_limit "-")"
-    reports="$(metric_or_default "$file" reports "-")"
-    reported_samples="$(metric_or_default "$file" reported_samples "-")"
-    periodic_reports="$(metric_or_default "$file" periodic_reports "-")"
-    buffered_samples="$(metric_or_default "$file" buffered_samples "unknown")"
-    dropped_live_samples="$(metric_or_default "$file" dropped_live_samples "-")"
-    report_max_elapsed_us="$(metric_or_default "$file" report_max_elapsed_us "-")"
-    stack_capture="$(metric_or_default "$file" stack_capture "unknown")"
-    workers="$(metric_or_default "$file" workers "1")"
+    # Parse replay files as data. Keep the first occurrence, including on Bash 3.
+    while IFS='=' read -r key value || [[ -n "$key" ]]; do
+        [[ "$seen" == *" $key "* ]] && continue
+        case "$key" in
+            sample_interval_bytes) sample_interval="$value" ;;
+            mib_per_sec) mib_per_sec="$value" ;;
+            allocations_per_sec) allocations_per_sec="$value" ;;
+            recorded_samples) recorded_samples="$value" ;;
+            flushes) flushes="$value" ;;
+            dropped_samples) dropped_samples="$value" ;;
+            report_elapsed_ms) report_elapsed_ms="$value" ;;
+            encoded_pprof_bytes) encoded_pprof_bytes="$value" ;;
+            pprof_encode_elapsed_us) pprof_encode_elapsed_us="$value" ;;
+            allocation_latency_p50_ns) allocation_latency_p50_ns="$value" ;;
+            allocation_latency_p95_ns) allocation_latency_p95_ns="$value" ;;
+            allocation_latency_p99_ns) allocation_latency_p99_ns="$value" ;;
+            latency_sampling_policy) latency_sampling_policy="$value" ;;
+            allocation_latency_samples) allocation_latency_samples="$value" ;;
+            allocation_latency_min_size) allocation_latency_min_size="$value" ;;
+            allocation_latency_max_size) allocation_latency_max_size="$value" ;;
+            report_interval_ms) report_interval="$value" ;;
+            ring_capacity) ring_capacity="$value" ;;
+            report_drain_limit) report_drain_limit="$value" ;;
+            reports) reports="$value" ;;
+            reported_samples) reported_samples="$value" ;;
+            periodic_reports) periodic_reports="$value" ;;
+            buffered_samples) buffered_samples="$value" ;;
+            dropped_live_samples) dropped_live_samples="$value" ;;
+            report_max_elapsed_us) report_max_elapsed_us="$value" ;;
+            stack_capture) stack_capture="$value" ;;
+            workers) workers="$value" ;;
+            *) continue ;;
+        esac
+        seen+="$key "
+    done < "$file"
+    for key in mib_per_sec allocations_per_sec latency_sampling_policy allocation_latency_samples allocation_latency_min_size allocation_latency_max_size; do
+        if [[ -z "${!key}" ]]; then
+            echo "missing required metric $key in $file" >&2
+            return 1
+        fi
+    done
     record_drop_pct="-"
     quality_status="N/A"
     if [ "$scenario" != "baseline" ] && [ "$scenario" != "inactive" ]; then

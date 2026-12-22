@@ -26,6 +26,11 @@ fixture active-4k 1000 0 locked 0 0
 fixture live-1m 1000 0 5 0 0
 fixture live-512k 1000 0 0 0 1
 fixture live-4k 1000 0 0 0 0
+# Duplicate metrics retain their first value. Ignore unknown keys, including
+# shell syntax, without interpreting the replay file as a script.
+# shellcheck disable=SC2016
+printf '%s\n' 'stack_capture=Other' 'unused=$(exit 1)' >> "$tmp/inputs/steady-active-1m.env"
+printf '%s' 'workers=7' >> "$tmp/inputs/steady-active-1m.env"
 
 run_report() {
     MIMALLOC_BENCH_INPUT_DIR="$tmp/inputs" MIMALLOC_BENCH_OUTPUT_DIR="$tmp/output" \
@@ -35,12 +40,20 @@ run_report() {
 run_report
 history="$tmp/output/history/mimalloc-benchmark-history-v4.csv"
 awk -F, 'NF != 36 { exit 1 } END { if (NR != 11) exit 1 }' "$history"
-awk -F, '$5 == "steady-active-1m" && $35 == "Portable" { good=1 } END { exit !good }' "$history"
+awk -F, '$5 == "steady-active-1m" && $35 == "Portable" && $36 == 7 { good=1 } END { exit !good }' "$history"
 awk -F, '$5 == "active-1m" && $19 == "QUALITY_WARN" && $32 == "99.000000" && $33 == "LOSSY" { good=1 } END { exit !good }' "$history"
 for quality in UNKNOWN_OR_EMPTY PENDING LIVE_DROPS; do
     awk -F, -v expected="$quality" '$33 == expected { good=1 } END { exit !good }' "$history"
 done
 awk -F, '$4 == "replay-unknown" && $5 == "steady-active-1m" { good=1 } END { exit !good }' "$history"
+
+grep -v '^allocation_latency_samples=' "$tmp/inputs/baseline.env" > "$tmp/inputs/inactive.env"
+if run_report 2>"$tmp/missing.log"; then
+    echo "missing required metric incorrectly accepted" >&2
+    exit 1
+fi
+grep -q 'missing required metric allocation_latency_samples' "$tmp/missing.log"
+fixture inactive 1000 0 0 3 0
 
 fixture steady-active-1m 10 990 0 3 0
 if run_report; then
