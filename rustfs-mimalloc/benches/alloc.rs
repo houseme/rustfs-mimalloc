@@ -245,6 +245,15 @@ fn bench_heap_lookup(c: &mut Criterion) {
             });
         });
         let local = heap.thread_local().unwrap();
+        group.bench_function(BenchmarkId::new("cached_layout", size), |b| {
+            // SAFETY: The context remains on its owner thread for the entire loop.
+            b.iter(|| unsafe {
+                let ptr = local.alloc(layout);
+                assert!(!ptr.is_null());
+                std::hint::black_box(ptr);
+                rustfs_mimalloc_sys::mi_free(ptr.cast());
+            });
+        });
         group.bench_function(BenchmarkId::new("cached_aligned", size), |b| {
             b.iter(|| unsafe {
                 let ptr = local.malloc_aligned(size, 8);

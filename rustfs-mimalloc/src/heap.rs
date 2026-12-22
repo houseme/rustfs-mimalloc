@@ -82,6 +82,40 @@ pub struct ThreadHeap<'heap> {
 }
 
 impl ThreadHeap<'_> {
+    /// Allocate for a Rust layout using this cached worker context.
+    /// Returns null on failure. Zero-sized requests follow native semantics.
+    ///
+    /// # Safety
+    /// Follow the cached-context requirements of [`Self::malloc`].
+    /// Free successful allocations with `mi_free` or [`Heap::dealloc`].
+    #[inline]
+    pub unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Layout supplies a valid alignment and the caller keeps the context live.
+        unsafe {
+            if ordinary_alloc_covers(layout.align(), layout.size()) {
+                self.malloc(layout.size())
+            } else {
+                self.malloc_aligned(layout.size(), layout.align())
+            }
+        }
+    }
+
+    /// Like [`Self::alloc`], with the requested bytes zeroed.
+    ///
+    /// # Safety
+    /// The context and allocation requirements of [`Self::alloc`] apply.
+    #[inline]
+    pub unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Use the same alignment dispatch and context contract as alloc.
+        unsafe {
+            if ordinary_alloc_covers(layout.align(), layout.size()) {
+                self.zalloc(layout.size())
+            } else {
+                self.zalloc_aligned(layout.size(), layout.align())
+            }
+        }
+    }
+
     /// Abandon this worker context's pages while keeping live blocks valid.
     ///
     /// The context remains usable, so subsequent allocation may reclaim pages
@@ -1938,6 +1972,50 @@ mod tests {
             rustfs_mimalloc_sys::mi_free(ptr as *mut c_void);
         }
         heap.delete();
+    }
+
+    #[test]
+    fn cached_layout_alignment_survives_page_refills() {
+        let heap = Heap::new().unwrap();
+        let local = heap.thread_local().unwrap();
+        for (size, align) in [(7, 16), (16, 16), (73, 8), (128, 16), (73, 4096)] {
+            let layout = Layout::from_size_align(size, align).unwrap();
+            // Retain blocks to exercise different page starts and free-list extensions.
+            let count = if align == 4096 { 128 } else { 16384 };
+            let mut blocks = Vec::with_capacity(count);
+            for i in 0..count {
+                // SAFETY: The worker context is live throughout this test.
+                unsafe {
+                    let p = if i % 2 == 0 {
+                        local.alloc(layout)
+                    } else {
+                        local.alloc_zeroed(layout)
+                    };
+                    assert!(!p.is_null());
+                    assert_eq!(p.addr() % align, 0);
+                    if i % 2 != 0 {
+                        assert!(core::slice::from_raw_parts(p, size).iter().all(|&b| b == 0));
+                    }
+                    p.write_bytes(0x5a, size);
+                    blocks.push(p);
+                }
+            }
+            blocks.sort_unstable_by_key(|p| p.addr());
+            for pair in blocks.windows(2) {
+                assert!(pair[1].addr() - pair[0].addr() >= size);
+            }
+            for p in blocks {
+                // SAFETY: Each retained block is still live and has the original layout.
+                unsafe {
+                    assert!(
+                        core::slice::from_raw_parts(p, size)
+                            .iter()
+                            .all(|&b| b == 0x5a)
+                    );
+                    heap.dealloc(p, layout);
+                }
+            }
+        }
     }
 
     #[test]

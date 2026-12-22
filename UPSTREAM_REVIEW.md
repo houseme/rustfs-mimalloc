@@ -1,6 +1,48 @@
 # 0.8.2 upstream, allocator and profiling review
 
-## Revision and merged work
+## Follow-up from e3668c2
+
+The [next 15 commits](https://github.com/microsoft/mimalloc/compare/9284bdd5aeeb0182a9e734892ae14031fd7297d7...d47fc76a7c9a010a1d81cbdc98e5276e86eaf055)
+touch 12 files. The dev3 pin is now d47fc76a (30703).
+[PR 1552](https://github.com/microsoft/mimalloc/pull/1552) gates two private
+zeroing resize helpers on allocator API availability.
+[PR 1554](https://github.com/microsoft/mimalloc/pull/1554) corrects the CMake
+example. Neither introduces a public API. The main3 reference and dev3
+Rust sys sources are unchanged from the first review below.
+
+- **Alignment.** The [native fix](https://github.com/microsoft/mimalloc/commit/95b0bc23)
+  preserves natural alignment across small-page cache offsets. Reusing
+  one block can miss a page-start defect. The new worker test retains
+  batches across refills, verifies zeroing and checks for overlapping writes.
+- **Allocation cost.** Cached workers can use unsafe `ThreadHeap::alloc`
+  and `alloc_zeroed` with a Rust layout. They bypass the aligned entry
+  point when ordinary alignment suffices. Keep the worker context alive
+  through each call. Compare `heap_lookup/cached_layout` with
+  `cached_aligned` using the same free. No speedup is assumed.
+- **Follow-up.** Measure fresh page fills separately from steady-state
+  reuse because randomization moved to the second extension. Compare
+  Apple arm64 and Linux independently given their differing metadata
+  placement. Include remote-free tail latency and resident memory.
+  The [Linux forwarding fix](https://github.com/microsoft/mimalloc/commit/d47fc76a)
+  warrants a dedicated embedded-musl link check beyond static musl testing.
+
+### Cached worker measurements
+
+On macOS arm64, the same release binary ran 40 samples per case with
+one second of warmup and three seconds of measurement. A uses
+`cached_aligned`, B uses `cached_layout`. Both request 8-byte alignment.
+Values are Criterion point estimates in nanoseconds per allocation/free.
+
+| Request bytes | A1 | B1 | B2 | A2 | A2 vs A1 |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 64 | 3.2343 | 2.6549 | 3.0898 | 2.4991 | -22.73% |
+| 4096 | 6.0846 | 5.8461 | 6.0640 | 5.9833 | -1.66% |
+
+The small control exceeded the 5% drift threshold. For 4096 bytes the
+candidate estimates straddle the final control. Neither case establishes
+a repeatable improvement. These runs do not measure page-aligned resizing.
+
+## Initial revision and merged work
 
 The review starts at [b12753a](https://github.com/houseme/rustfs-mimalloc/commit/b12753ac3db20c2d18e5a89a0411413d3fcd1785).
 The three crates retain version 0.8.2, Rust 2024, stable validation and no

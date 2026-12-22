@@ -122,7 +122,7 @@ preserve the correct free path when the original allocation was over-aligned.
 
 ### Migration from 0.5
 
-The submodule is pinned to upstream **dev3 (`9284bdd5`)**, with C version
+The submodule is pinned to upstream **dev3 (`d47fc76a`)**, with C version
 30703. The latest official release is v3.7.2. QSBR's experimental constructor is raw sys FFI
 and requires a host runtime adapter; ordinary builds return null/ENOSYS. It has
 no owning `Heap` wrapper. The deprecated guarded-precise control retains ID 31
@@ -137,6 +137,11 @@ best-effort in-place growth. Resize allocations through their original heap.
 `Heap::recalloc` preserve content and zero growth for originally zeroed blocks.
 Use `rezalloc_sized` or `rezalloc_aligned_sized` on `MiMalloc`, `Heap`
 or `ThreadHeap` to pass an explicit prefix length for ordinary allocations.
+Unsafe `ThreadHeap::alloc` and `ThreadHeap::alloc_zeroed` accept a Rust
+`Layout` and skip explicit aligned allocation when ordinary alignment
+suffices. Keep the worker context live, check for null and use
+`Heap::dealloc` with the original layout or `mi_free` for cleanup.
+
 `ThreadHeap::{calloc,malloc_csize,zalloc_csize,realloc,rezalloc}` reuse the cached
 worker context. Check raw pointer results for null and follow each method's
 initialization, alignment and lifetime requirements.

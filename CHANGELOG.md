@@ -21,6 +21,9 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Added
 
+- Add unsafe `ThreadHeap::alloc` and `ThreadHeap::alloc_zeroed` for cached
+  worker contexts. Use ordinary allocation when it satisfies the layout.
+  Exercise page refills and benchmark against explicit aligned allocation.
 - Expose 36 additional raw bindings from the official Rust sys surface,
   including the newly implemented legacy `mi_stats_merge` symbol, arena
   diagnostics, external memory callbacks, checked array resizing, heap
@@ -37,7 +40,9 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Fixed
 
-- Update mimalloc dev3 from [`dc306530` to `9284bdd5`](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...9284bdd5aeeb0182a9e734892ae14031fd7297d7)
+- Preserve natural alignment when spacing small blocks across cache lines.
+  Use direct Linux libc forwarding for embedded musl builds.
+- Update mimalloc dev3 from [`dc306530` to `d47fc76a`](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...d47fc76a7c9a010a1d81cbdc98e5276e86eaf055)
   (C version 30703). Sampled allocations now report the usable extent
   of the returned pointer. Native pprof and shared statistics snapshots
   synchronize with concurrent updates.
@@ -53,6 +58,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
+- Randomize the second free-list extension instead of the first and
+  limit the page metadata index multiplier of five to Apple arm64.
 - Collecting an unused heap no longer creates a thread-local heap context.
   Native delayed reuse and randomized hold-back now require `secure`
   (level 4) with the upstream defaults.

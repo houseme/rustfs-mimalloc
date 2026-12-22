@@ -1,4 +1,4 @@
-# Reviewed unbound public C exports at mimalloc dev3 9284bdd5.
+# Reviewed unbound public C exports at mimalloc dev3 d47fc76a.
 # The remaining entries cover legacy aliases, platform string helpers,
 # C++ allocation and struct-based statistics outside the Rust sys surface.
 # Review every addition/removal when updating native sources or Rust
