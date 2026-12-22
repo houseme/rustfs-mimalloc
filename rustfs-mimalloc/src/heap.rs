@@ -82,6 +82,20 @@ pub struct ThreadHeap<'heap> {
 }
 
 impl ThreadHeap<'_> {
+    /// Collect this worker's pages directly through the cached context.
+    /// Live blocks remain usable. Prefer normal collection for short idle
+    /// periods. Forced collection can also purge process-wide arenas and
+    /// increase the cost of the next allocation burst.
+    ///
+    /// # Safety
+    /// Keep the owner context initialized as required by [`Self::malloc`].
+    /// Do not collect from an allocator callback or a TLS destructor.
+    #[inline]
+    pub unsafe fn collect(&self, force: bool) {
+        // SAFETY: The caller guarantees a live context on the owner thread.
+        unsafe { rustfs_mimalloc_sys::mi_theap_collect(self.ptr.as_ptr(), force) }
+    }
+
     /// Allocate for a Rust layout using this cached worker context.
     /// Returns null on failure. Zero-sized requests follow native semantics.
     ///
@@ -92,10 +106,12 @@ impl ThreadHeap<'_> {
     pub unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         // SAFETY: Layout supplies a valid alignment and the caller keeps the context live.
         unsafe {
-            if ordinary_alloc_covers(layout.align(), layout.size()) {
-                self.malloc(layout.size())
-            } else {
+            if !ordinary_alloc_covers(layout.align(), layout.size()) {
                 self.malloc_aligned(layout.size(), layout.align())
+            } else if layout.size() <= MI_SMALL_SIZE_MAX {
+                rustfs_mimalloc_sys::mi_theap_malloc_small(self.ptr.as_ptr(), layout.size()).cast()
+            } else {
+                self.malloc(layout.size())
             }
         }
     }
@@ -108,10 +124,12 @@ impl ThreadHeap<'_> {
     pub unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         // SAFETY: Use the same alignment dispatch and context contract as alloc.
         unsafe {
-            if ordinary_alloc_covers(layout.align(), layout.size()) {
-                self.zalloc(layout.size())
-            } else {
+            if !ordinary_alloc_covers(layout.align(), layout.size()) {
                 self.zalloc_aligned(layout.size(), layout.align())
+            } else if layout.size() <= MI_SMALL_SIZE_MAX {
+                rustfs_mimalloc_sys::mi_theap_zalloc_small(self.ptr.as_ptr(), layout.size()).cast()
+            } else {
+                self.zalloc(layout.size())
             }
         }
     }
@@ -407,6 +425,39 @@ impl Heap {
         // SAFETY: The caller supplies the exact original size and alignment.
         unsafe {
             rustfs_mimalloc_sys::mi_free_sized_aligned(ptr.cast(), layout.size(), layout.align())
+        }
+    }
+
+    /// Free a run of blocks with the same layout, in iterator order.
+    /// When distributing work, give each worker a contiguous range of
+    /// allocation indices to reduce contention on shared page free lists.
+    /// This wrapper adds no buffering or sorting. Native remote frees may
+    /// still be batched by mimalloc.
+    ///
+    /// # Safety
+    /// Each pointer must be non-null, unique and satisfy [`Self::dealloc`]
+    /// for this layout. The iterator must not read released memory. If it
+    /// panics, only the pointers already yielded have been freed.
+    #[inline]
+    pub unsafe fn dealloc_batch(&self, blocks: impl IntoIterator<Item = *mut u8>, layout: Layout) {
+        // Dispatch once per run. Keep the native diagnostics in debug builds.
+        if cfg!(any(feature = "debug", feature = "debug_in_debug")) {
+            for p in blocks {
+                // SAFETY: The iterator supplies unique blocks of this layout.
+                unsafe { self.dealloc(p, layout) };
+            }
+        } else if layout.align() <= layout.size() {
+            // Match the sized branch of mi_free_sized_aligned. Leave page
+            // dispatch to the native build, including secure configurations.
+            for p in blocks {
+                // SAFETY: The original size covers the alignment for every block.
+                unsafe { rustfs_mimalloc_sys::mi_free_sized(p.cast(), layout.size()) };
+            }
+        } else {
+            for p in blocks {
+                // SAFETY: General free handles offset allocations.
+                unsafe { rustfs_mimalloc_sys::mi_free(p.cast()) };
+            }
         }
     }
 
@@ -1332,6 +1383,114 @@ mod tests {
         });
         assert!(data_intact.load(Ordering::Relaxed));
         assert_eq!(freed.load(Ordering::Relaxed), 2 * 3 * 8 * 32);
+    }
+
+    #[test]
+    fn batch_free_stops_at_iterator_panic() {
+        let heap = Heap::new().unwrap();
+        let layout = Layout::from_size_align(128, 64).unwrap();
+        let blocks = [heap.alloc(layout), heap.alloc(layout), heap.alloc(layout)];
+        assert!(blocks.iter().all(|p| !p.is_null()));
+        let live = || {
+            let mut count = 0;
+            // SAFETY: Only this test uses the private heap, outside allocation and free.
+            unsafe {
+                assert!(heap.visit_blocks(false, &mut |area, _, _| {
+                    count += area.used;
+                    true
+                }));
+            }
+            count
+        };
+        // SAFETY: The empty iterator transfers no blocks.
+        unsafe { heap.dealloc_batch([], layout) };
+        assert_eq!(live(), 3);
+        let result = std::panic::catch_unwind(|| {
+            let iter = blocks.iter().copied().enumerate().map(|(i, p)| {
+                assert_ne!(i, 1, "interrupt the iterator before the second block");
+                p
+            });
+            // SAFETY: Only the first live block is yielded before unwinding.
+            unsafe { heap.dealloc_batch(iter, layout) };
+        });
+        assert!(result.is_err());
+        assert_eq!(live(), 2);
+        // SAFETY: Neither remaining pointer was yielded by the interrupted iterator.
+        unsafe { heap.dealloc_batch(blocks[1..].iter().copied(), layout) };
+        assert_eq!(live(), 0);
+    }
+
+    #[test]
+    fn cached_collect_preserves_live_blocks_after_remote_batches() {
+        let heap = Heap::new().unwrap();
+        let local = heap.thread_local().unwrap();
+        for (size, align) in [
+            (7, 16),
+            (73, 4096),
+            (MI_SMALL_SIZE_MAX, 16),
+            (MI_SMALL_SIZE_MAX + 1, 16),
+        ] {
+            let layout = Layout::from_size_align(size, align).unwrap();
+            // SAFETY: The context is live on this thread throughout. Keep
+            // one block owned locally while the worker frees the rest.
+            let keep = unsafe { local.alloc(layout) };
+            assert!(!keep.is_null());
+            unsafe { keep.write_bytes(0x5a, size) };
+            let blocks: Vec<_> = (0..257)
+                .map(|_| {
+                    // SAFETY: Allocate on the owner before transferring ownership.
+                    let p = unsafe { local.alloc(layout) };
+                    assert!(!p.is_null());
+                    assert_eq!(p.addr() % align, 0);
+                    p.expose_provenance()
+                })
+                .collect();
+            let owner = &heap;
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    for batch in blocks.chunks(32) {
+                        // SAFETY: Non-overlapping chunks of live, uniquely owned blocks.
+                        unsafe {
+                            owner.dealloc_batch(
+                                batch
+                                    .iter()
+                                    .copied()
+                                    .map(core::ptr::with_exposed_provenance_mut),
+                                layout,
+                            )
+                        };
+                    }
+                });
+            });
+            // SAFETY: All remote work has finished. The retained block is
+            // live across both collections and the context remains valid.
+            unsafe {
+                for force in [false, true] {
+                    local.collect(force);
+                    assert!(
+                        core::slice::from_raw_parts(keep, size)
+                            .iter()
+                            .all(|&v| v == 0x5a)
+                    );
+                    let fresh = local.alloc_zeroed(layout);
+                    assert!(!fresh.is_null());
+                    assert_eq!(fresh.addr() % align, 0);
+                    assert!(
+                        core::slice::from_raw_parts(fresh, size)
+                            .iter()
+                            .all(|&v| v == 0)
+                    );
+                    heap.dealloc(fresh, layout);
+                }
+                heap.dealloc(keep, layout);
+                let mut live = 0;
+                assert!(heap.visit_blocks(false, &mut |area, _, _| {
+                    live += area.used;
+                    true
+                }));
+                assert_eq!(live, 0);
+            }
+        }
     }
 
     #[test]

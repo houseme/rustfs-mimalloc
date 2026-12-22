@@ -21,6 +21,10 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Added
 
+- Add unsafe `Heap::dealloc_batch` for same-layout runs and unsafe
+  `ThreadHeap::collect` for owner-directed idle collection. Exercise
+  remote frees, partial batches, live survivors and post-collection reuse.
+  Route eligible cached layout allocations through native small entry points.
 - Add unsafe `ThreadHeap::alloc` and `ThreadHeap::alloc_zeroed` for cached
   worker contexts. Use ordinary allocation when it satisfies the layout.
   Exercise page refills and benchmark against explicit aligned allocation.

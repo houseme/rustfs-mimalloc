@@ -141,6 +141,19 @@ Unsafe `ThreadHeap::alloc` and `ThreadHeap::alloc_zeroed` accept a Rust
 `Layout` and skip explicit aligned allocation when ordinary alignment
 suffices. Keep the worker context live, check for null and use
 `Heap::dealloc` with the original layout or `mi_free` for cleanup.
+Ordinary layouts up to `MI_SMALL_SIZE_MAX` use native small allocation.
+
+If a queue already holds many same-layout blocks, hand each consumer a
+contiguous range of allocation indices. Unsafe `Heap::dealloc_batch` accepts
+an iterator of unique, non-null, exclusively owned live pointers and their exact original layout.
+It preserves order and does not wait to accumulate a batch. Do not delay a
+single free just to form a run. Partitioning is the caller's responsibility.
+
+At a worker idle boundary, unsafe `ThreadHeap::collect(false)` performs
+normal collection on the cached owner context. Use `true` selectively under
+memory pressure or before long idle periods. Forced collection can purge
+shared arenas and incur page faults on reuse. Keep the owner initialized
+and never collect from allocator callbacks or TLS destructors.
 
 `ThreadHeap::{calloc,malloc_csize,zalloc_csize,realloc,rezalloc}` reuse the cached
 worker context. Check raw pointer results for null and follow each method's
