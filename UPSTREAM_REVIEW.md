@@ -1,5 +1,39 @@
 # 0.8.2 upstream, allocator and profiling review
 
+## Follow-up from 4d88579
+
+The [16 dev3 commits](https://github.com/microsoft/mimalloc/compare/d47fc76a7c9a010a1d81cbdc98e5276e86eaf055...cce0fb43b0a35b3e43b60fe3b0252999e9206766)
+advance the pin to cce0fb43 (3.7.4 development, 30704).
+[PR 1557](https://github.com/microsoft/mimalloc/pull/1557) merged the
+[3.7.3 release](https://github.com/microsoft/mimalloc/releases/tag/v3.7.3)
+into main3. PRs 1552 and 1554 were already included. The
+[official Rust tree](https://github.com/microsoft/mimalloc/tree/2ee7ccfd8929cb22178d678b9855fdf1b10327b0/contrib/rust)
+is identical at both branch tips. Only its README changed since d47fc76a.
+The public C header changes are a version bump and a statistics comment.
+No new Rust link target, C function or option requires a binding.
+
+- **Arena reuse.** [Tail classification](https://github.com/microsoft/mimalloc/commit/671fc988)
+  protects partially used chunks from ordinary small allocations.
+  [Fallback search](https://github.com/microsoft/mimalloc/commit/3a6fb608)
+  can use other bins under pressure. The native 64-bit test
+  `arena-exclusive-any-bin` checks this with an exclusive arena. Measure
+  allocation failures and tail latency under fragmentation together.
+- **Handle validity.** Both Rust constructors now reject a null native ID
+  even on nominal success, matching the official arena implementation.
+  The representation test checks that an optional ID fits in a pointer.
+  The reservation remains process-lived.
+- **Fork.** [Upstream locking](https://github.com/microsoft/mimalloc/commit/549c34fa)
+  protects process state across fork and bypasses dead worker locks in
+  the child. No Rust callback safety guarantees change.
+- **Global allocation.** The official allocator uses word-count small
+  calls. A local candidate used byte-count small calls to preserve exact
+  request sizes. With the same new C pin, macOS arm64 Criterion runs
+  used 30 samples and two seconds per case in ABBA order. Control times
+  changed from 2.3203 to 2.5073 ns (64 bytes), 3.8108 to 2.7633 ns
+  (1024 bytes) and 6.1531 to 6.4845 ns (4096 bytes). All exceeded the
+  5% drift limit. The candidate was discarded. Retest fixed-size code
+  generation separately from dynamic-layout throughput on an idle host.
+
 ## Follow-up from e3668c2
 
 The [next 15 commits](https://github.com/microsoft/mimalloc/compare/9284bdd5aeeb0182a9e734892ae14031fd7297d7...d47fc76a7c9a010a1d81cbdc98e5276e86eaf055)

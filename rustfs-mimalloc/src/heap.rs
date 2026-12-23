@@ -1156,7 +1156,8 @@ impl Drop for Heap {
 /// This is a copyable handle to a process-lifetime reservation. Dropping the
 /// handle or an associated heap does not release the arena's backing memory.
 #[derive(Debug, Clone, Copy)]
-pub struct ArenaId(rustfs_mimalloc_sys::mi_arena_id_t);
+#[repr(transparent)]
+pub struct ArenaId(NonNull<c_void>);
 
 // SAFETY: the identifier refers to a process-lifetime arena managed by upstream;
 // sharing the immutable identifier does not mutate or free its backing region.
@@ -1167,7 +1168,7 @@ impl ArenaId {
     /// Return the borrowed native arena identifier for use with the sys API.
     /// This does not transfer ownership or extend the arena's lifetime.
     pub fn as_raw(self) -> rustfs_mimalloc_sys::mi_arena_id_t {
-        self.0
+        self.0.as_ptr()
     }
 
     /// Whether an address falls in this arena or one of its subarenas.
@@ -1177,7 +1178,7 @@ impl ArenaId {
     pub fn contains(&self, ptr: *const u8) -> bool {
         // SAFETY: safe arena constructors return process-lifetime identifiers;
         // upstream compares addresses without dereferencing the queried pointer.
-        unsafe { rustfs_mimalloc_sys::mi_arena_contains(self.0, ptr.cast()) }
+        unsafe { rustfs_mimalloc_sys::mi_arena_contains(self.as_raw(), ptr.cast()) }
     }
 
     /// Return the arena's reserved start address and size in bytes.
@@ -1188,7 +1189,7 @@ impl ArenaId {
     pub fn area(&self) -> (*mut u8, usize) {
         let mut size = 0;
         // SAFETY: the identifier is valid and `size` is writable for this call.
-        let start = unsafe { rustfs_mimalloc_sys::mi_arena_area(self.0, &mut size) };
+        let start = unsafe { rustfs_mimalloc_sys::mi_arena_area(self.as_raw(), &mut size) };
         (start.cast(), size)
     }
 }
@@ -1205,7 +1206,7 @@ pub fn reserve_os_memory(
         rustfs_mimalloc_sys::mi_reserve_os_memory_ex(size, commit, allow_large, exclusive, &mut id)
     };
     if rc == 0 {
-        Ok(ArenaId(id))
+        NonNull::new(id).map(ArenaId).ok_or(ArenaError::Failed)
     } else {
         Err(ArenaError::Failed)
     }
@@ -1242,7 +1243,7 @@ pub unsafe fn manage_os_memory(
         )
     };
     if ok {
-        Ok(ArenaId(id))
+        NonNull::new(id).map(ArenaId).ok_or(ArenaError::Failed)
     } else {
         Err(ArenaError::Failed)
     }
@@ -2289,6 +2290,10 @@ mod tests {
 
     #[test]
     fn arena_min_values_are_sane() {
+        assert_eq!(
+            size_of::<Option<ArenaId>>(),
+            size_of::<rustfs_mimalloc_sys::mi_arena_id_t>()
+        );
         let a = arena_min_alignment();
         assert!(a > 0 && a.is_power_of_two());
     }

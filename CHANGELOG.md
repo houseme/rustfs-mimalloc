@@ -44,10 +44,14 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Fixed
 
+- Search other arena size bins before falling back to the OS. Reserve the
+  tail of multi-chunk allocations for last-resort reuse by small pages.
+- Hold process locks across fork and avoid locks belonging to vanished
+  threads in the child. Reject null arena handles at both Rust constructors.
 - Preserve natural alignment when spacing small blocks across cache lines.
   Use direct Linux libc forwarding for embedded musl builds.
-- Update mimalloc dev3 from [`dc306530` to `d47fc76a`](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...d47fc76a7c9a010a1d81cbdc98e5276e86eaf055)
-  (C version 30703). Sampled allocations now report the usable extent
+- Update mimalloc dev3 from [`dc306530` to `cce0fb43`](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...cce0fb43b0a35b3e43b60fe3b0252999e9206766)
+  (C version 30704). Sampled allocations now report the usable extent
   of the returned pointer. Native pprof and shared statistics snapshots
   synchronize with concurrent updates.
 - Inherit fixes for heap visitation during page reuse, sampled frees during
@@ -62,6 +66,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
+- Match upstream Rust's non-null arena representation. An optional
+  `ArenaId` now fits in one pointer. Public function signatures are unchanged.
 - Randomize the second free-list extension instead of the first and
   limit the page metadata index multiplier of five to Apple arm64.
 - Collecting an unused heap no longer creates a thread-local heap context.

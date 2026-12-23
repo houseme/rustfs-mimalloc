@@ -4,7 +4,7 @@
 [![Documentation](https://docs.rs/rustfs-mimalloc-sys/badge.svg)](https://docs.rs/rustfs-mimalloc-sys)
 [![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](../LICENSE)
 
-Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `d47fc76a` (C version 30703).
+Low-level FFI bindings to [mimalloc](https://github.com/microsoft/mimalloc) V3, pinned to dev3 commit `cce0fb43` (C version 30704).
 
 For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/rustfs-mimalloc).
 
@@ -79,7 +79,7 @@ detach. Existing allocation and thread-heap APIs use this backend directly.
 This crate vendors the mimalloc V3 C source and compiles it via the `cc` crate. No system mimalloc installation required.
 
 The 0.8.2 source covers all native link targets declared by the
-[official Rust bindings](https://github.com/microsoft/mimalloc/tree/d47fc76a7c9a010a1d81cbdc98e5276e86eaf055/contrib/rust).
+[official Rust bindings](https://github.com/microsoft/mimalloc/tree/cce0fb43b0a35b3e43b60fe3b0252999e9206766/contrib/rust).
 The native implementation omits `mi_realpath` and `mi_heap_realpath` on
 WASI. Explicit process and thread teardown is reserved for embedding runtimes
 that can stop all affected allocation and callback activity. In particular,

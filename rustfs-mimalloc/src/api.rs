@@ -696,7 +696,7 @@ mod tests {
     fn version_is_v3() {
         assert_eq!(
             MiMalloc::version(),
-            30703,
+            30704,
             "expected the pinned native C version"
         );
     }
