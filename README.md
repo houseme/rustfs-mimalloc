@@ -476,18 +476,14 @@ let arena = heap::reserve_os_memory(1024 * 1024 * 64, true, true, true)
 let heap = heap::Heap::new_in_arena(arena).expect("failed to create heap");
 ```
 
-## Comparison with `mimalloc` crate
+## Comparison with the official `mimalloc` 3.7.3 crate
 
 | Aspect | `rustfs-mimalloc` | `mimalloc` crate |
 |--------|-------------------|-------------------|
-| mimalloc version | V3 only (v3.7.4 development, `cce0fb43`) | V2/V3 (configurable) |
-| Alignment | Layout-aware native dispatch | Conditional |
-| TLS model | Configurable | Forced `initial-exec` |
-| Stats API | JSON + text + struct | JSON only |
-| Options API | Full get/set/enable/disable | Partial |
-| Heap API | Full (create/delete/destroy/alloc) | Basic |
-| Arena API | Full (reserve/manage) | Basic |
-| Cargo MSRV declaration | None. CI uses stable | 1.46.0 |
+| mimalloc version | V3 development (`cce0fb43`) | V3.7.3 |
+| Heap API | Fallible constructors, cached worker views, batch frees | Heap allocation, resizing, collection and destruction |
+| Arena API | OS reservations and managed regions | OS reservations, static buffers and external memory |
+| Cargo MSRV declaration | None. CI uses stable | 1.65 |
 
 ## Design Decisions
 

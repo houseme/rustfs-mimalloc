@@ -17,7 +17,7 @@ For the upstream `mimalloc` provider:
 ```toml
 [dependencies]
 rustfs-mimalloc-profiling = { version = "0.8.1", default-features = false }
-mimalloc = "0.1.52"
+mimalloc = "3.7.3"
 ```
 
 ```rust

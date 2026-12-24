@@ -66,6 +66,9 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 
 ### Changed
 
+- Test the isolated profiling consumer against official `mimalloc` 3.7.3.
+  The default profiler remains allocator-neutral. Record page counts,
+  remote free batch latency and idle memory in scheduled CI.
 - Match upstream Rust's non-null arena representation. An optional
   `ArenaId` now fits in one pointer. Public function signatures are unchanged.
 - Randomize the second free-list extension instead of the first and

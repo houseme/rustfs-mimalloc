@@ -169,3 +169,36 @@ contents and counts residual live blocks after measurement to avoid
 draining remote frees during the retention interval. Unit tests also
 exercise empty input, interrupted iteration, partial batches and
 surviving blocks around both collection modes.
+
+## Local repeat at 247bba4 with the 3.7.3 profiling fixture
+
+Run `bash scripts/allocator_probe.sh [output-directory]` with Bash, Cargo and
+jq. The default is 12 rounds in each of 18 fresh processes. Each invocation
+builds the release test once. Use separate output directories for repeats.
+The daily CI job archives these logs. The isolated official provider tests
+use mimalloc and libmimalloc-sys 3.7.3. The probe itself continues to
+exercise RustFS with its pinned native cce0fb43.
+
+On macOS arm64, three matrix repeats completed 648 rounds. Each fill held
+131,072 blocks aligned to 16 bytes. Values below are medians of 33 warm
+rounds per case, with each p99 timing a group of 32 frees. Columns for
+page count and allocation use the four-worker contiguous case. Interleaved
+and contiguous runs both use batch free. Their difference measures how
+workers share the work. It does not establish an allocator version speedup.
+
+| Bytes | First fill pages | Warm ns/block | Local p99 ns | One remote p99 ns | Four interleaved p99 ns | Four contiguous p99 ns |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16 | 33 | 1.51 | 84 | 375 | 11291 | 625 |
+| 73 | 161 | 2.39 | 125 | 375 | 8583 | 875 |
+| 128 | 257 | 4.76 | 250 | 417 | 3959 | 917 |
+| 512 | 1024 | 7.99 | 459 | 875 | 6250 | 1416 |
+
+Additional 100-round runs used 512-byte blocks, contiguous ownership and
+0, 1 or 4 remote workers on each OS. Linux arm64 ran in a local offline
+Debian container using a cargo portable release build. All six processes
+passed the payload, alignment, overlap and live-count checks. The
+four-worker RSS increases above baseline at rounds 10, 50 and 100 were
+95.44, 95.50 and 95.50 MiB on macOS and 94.29 MiB at all three points
+on Linux. After forced collection, Linux RSS was 0.29 MiB above baseline.
+macOS RSS remained 95.47 MiB above baseline while physical footprint was
+only 0.67 MiB above baseline. These are bounded observations on ARM64.
