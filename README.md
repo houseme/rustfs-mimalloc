@@ -28,11 +28,11 @@ Repository maintenance and release validation use the unpublished Rust
 
 ## Quick Start
 
-The crates.io examples use the published 0.8.1 release. This repository contains the 0.8.2 source.
+The examples below target rustfs-mimalloc 0.8.2.
 
 ```toml
 [dependencies]
-rustfs-mimalloc = "0.8.1"
+rustfs-mimalloc = "0.8.2"
 ```
 
 ```rust
@@ -574,7 +574,7 @@ Applications that do not need sampled heap profiles can opt out at build time:
 
 ```toml
 [dependencies]
-rustfs-mimalloc = { version = "0.8.1", features = ["no_profile"] }
+rustfs-mimalloc = { version = "0.8.2", features = ["no_profile"] }
 ```
 
 This removes profiling sampling from allocation/free paths and disables

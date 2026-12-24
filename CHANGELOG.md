@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 This is the shared changelog for `rustfs-mimalloc-sys`, `rustfs-mimalloc`,
 and `rustfs-mimalloc-profiling`, which share one release version.
 
-## [0.8.2]
+## [0.8.2] - 2026-12-24
 
 ### Breaking changes
 
@@ -51,7 +51,7 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 - Preserve natural alignment when spacing small blocks across cache lines.
   Use direct Linux libc forwarding for embedded musl builds.
 - Update mimalloc dev3 from [`dc306530` to `cce0fb43`](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...cce0fb43b0a35b3e43b60fe3b0252999e9206766)
-  (C version 30704). Sampled allocations now report the usable extent
+  (v3.7.4 development snapshot, C version 30704). Sampled allocations now report the usable extent
   of the returned pointer. Native pprof and shared statistics snapshots
   synchronize with concurrent updates.
 - Inherit fixes for heap visitation during page reuse, sampled frees during

@@ -12,7 +12,7 @@ For a safe, ergonomic wrapper, use [`rustfs-mimalloc`](https://crates.io/crates/
 
 ```toml
 [dependencies]
-rustfs-mimalloc-sys = "0.8.1"
+rustfs-mimalloc-sys = "0.8.2"
 ```
 
 ```rust
