@@ -10,7 +10,7 @@ High-performance [mimalloc](https://github.com/microsoft/mimalloc) V3 global all
 
 ## Overview
 
-`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.4 development snapshot, commit `cce0fb43`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
+`rustfs-mimalloc` provides Rust bindings to Microsoft's mimalloc V3 memory allocator (v3.7.3, commit `b6d7aea7`). Drop-in replacement for the system allocator with excellent multi-threaded performance.
 
 Release notes for all three crates are maintained in [CHANGELOG.md](CHANGELOG.md).
 
@@ -114,7 +114,7 @@ on macOS the commit fields report the physical footprint when available.
 use rustfs_mimalloc::MiMalloc;
 use rustfs_mimalloc_sys::mi_option_t;
 
-// Version: 30704 = v3.7.4 development snapshot
+// Version: 30703 = v3.7.3
 let version = MiMalloc::version();
 
 // Stats as JSON
@@ -180,15 +180,15 @@ for small allocations with a larger alignment.
 
 ### Upstream APIs and migration
 
-The submodule pins dev3 commit `cce0fb43`, a v3.7.4 development snapshot after
-official release v3.7.3. Its numeric C version is **30704**. The pin
+The submodule pins v3.7.3 commit `b6d7aea7`.
+Its numeric C version is **30703**. The pin
 includes thread-heap teardown fixes, collection from threads without a heap
 context, and more consistent heap statistics during teardown and merging.
 It also lets heap visitor callbacks allocate and free under the documented
 concurrency and lifetime constraints.
 The default Windows TLS model uses Win32 keys for allocator thread-local
 state during MinGW thread cleanup.
-Recent dev3 changes improve native aligned-allocation inlining, update OS
+Changes in this release improve native aligned-allocation inlining, update OS
 memory reclamation, and extend the macOS `override` path to typed malloc.
 Large alignment requests can now use exclusive arenas or eligible arenas
 when direct OS allocation is disabled.
@@ -206,7 +206,7 @@ offset-aligned variants and the thread-heap parent lookup.
 best-effort in-place growth. Reallocate through the original heap. The sys
 crate also exposes page-accounting callbacks and controls for remapping and
 adjacent OS extension.
-[Pinned source](https://github.com/microsoft/mimalloc/commit/cce0fb43b0a35b3e43b60fe3b0252999e9206766)
+[Pinned source](https://github.com/microsoft/mimalloc/commit/b6d7aea7fb5715860553ed358d8beccab6de7902)
 
 Use `MiMalloc::malloc_with_usable_size`, `zalloc_with_usable_size` or
 `realloc_aligned_with_usable_size` when a buffer needs its usable capacity
@@ -214,7 +214,7 @@ after allocation. `MiMalloc::allocated_size` reports the full internal
 block size for diagnostics. Use the reported usable size to bound writes.
 
 The 0.8.2 source includes the official Rust sys binding targets from both
-main3 and the pinned dev3 tree. Use `cargo xtask check-api` for the native
+main3 and the pinned v3.7.3 tree. Use `cargo xtask check-api` for the native
 symbol inventory and `cargo xtask check-abi` for signatures and layouts.
 The raw profiler's `user_data` array now declares the maximum payload size.
 Rebuild consumers and use `mi_profiler_sample_data_t::payload` to access
@@ -480,7 +480,7 @@ let heap = heap::Heap::new_in_arena(arena).expect("failed to create heap");
 
 | Aspect | `rustfs-mimalloc` | `mimalloc` crate |
 |--------|-------------------|-------------------|
-| mimalloc version | V3 development (`cce0fb43`) | V3.7.3 |
+| mimalloc version | V3.7.3 (`b6d7aea7`) | V3.7.3 |
 | Heap API | Fallible constructors, cached worker views, batch frees | Heap allocation, resizing, collection and destruction |
 | Arena API | OS reservations and managed regions | OS reservations, static buffers and external memory |
 | Cargo MSRV declaration | None. CI uses stable | 1.65 |

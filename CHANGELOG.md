@@ -13,7 +13,7 @@ and `rustfs-mimalloc-profiling`, which share one release version.
 ### Breaking changes
 
 - Match the experimental `mi_profiler_sample_data_t` declaration in
-  mimalloc dev3. The inline array now declares the 1024-byte upper bound
+  mimalloc v3.7.3. The inline array now declares the 1024-byte upper bound
   in pointer-sized slots. Rebuild raw consumers. Only the prefix described
   by `user_data_size` is present in a callback record. Use
   `mi_profiler_sample_data_t::payload` without borrowing the entire struct.
@@ -50,8 +50,8 @@ and `rustfs-mimalloc-profiling`, which share one release version.
   threads in the child. Reject null arena handles at both Rust constructors.
 - Preserve natural alignment when spacing small blocks across cache lines.
   Use direct Linux libc forwarding for embedded musl builds.
-- Update mimalloc dev3 from [`dc306530` to `cce0fb43`](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...cce0fb43b0a35b3e43b60fe3b0252999e9206766)
-  (v3.7.4 development snapshot, C version 30704). Sampled allocations now report the usable extent
+- Update mimalloc from [`dc306530` to `b6d7aea7`](https://github.com/microsoft/mimalloc/compare/dc306530b57b12e3ab93d10bc176c8a2d2d2fc79...b6d7aea7fb5715860553ed358d8beccab6de7902)
+  (v3.7.3, C version 30703). Sampled allocations now report the usable extent
   of the returned pointer. Native pprof and shared statistics snapshots
   synchronize with concurrent updates.
 - Inherit fixes for heap visitation during page reuse, sampled frees during
